@@ -1,0 +1,566 @@
+from dataclasses import dataclass
+import hmac
+import json
+from pathlib import Path
+import streamlit as st
+
+BASE_DIR: Path = Path(__file__).resolve().parent
+VIDEO_DIR: Path = BASE_DIR / "videolar"
+LOGO_DIR: Path = BASE_DIR / "logolar"
+USERS_DB_PATH: Path = BASE_DIR / "users.json"
+
+ADMIN_PASSWORD: str = "admin123"
+TR_LOWER_MAP = str.maketrans(
+    {"İ": "i", "I": "ı", "Ğ": "ğ", "Ü": "ü", "Ş": "ş", "Ö": "ö", "Ç": "ç"}
+)
+
+
+@dataclass(frozen=True)
+class BrandConfig:
+    key: str
+    display_name: str
+    folder_name: str
+    logo_stem: str
+    primary_color: str
+    secondary_color: str
+    badge_text: str
+    description: str
+
+
+BRANDS: dict[str, BrandConfig] = {
+    "ford": BrandConfig(
+        key="ford",
+        display_name="Ford",
+        folder_name="Ford",
+        logo_stem="ford",
+        primary_color="#003478",
+        secondary_color="#E8F0FA",
+        badge_text="Otomotiv",
+        description="Ford operasyon süreçleri, müşteri ilişkileri ve satış sonrası eğitim videoları.",
+    ),
+    "tiktak": BrandConfig(
+        key="tiktak",
+        display_name="Tiktak",
+        folder_name="Tiktak",
+        logo_stem="tiktak",
+        primary_color="#E6007E",
+        secondary_color="#FDEAF4",
+        badge_text="Mobilite",
+        description="Tiktak araç kiralama, kuyruk yönetimi ve çağrı merkezi operasyon eğitimleri.",
+    ),
+    "tumosan": BrandConfig(
+        key="tumosan",
+        display_name="Tümosan",
+        folder_name="Tümosan",
+        logo_stem="tumosan",
+        primary_color="#C8102E",
+        secondary_color="#FBECEE",
+        badge_text="Tarım & Sanayi",
+        description="Tümosan teknik destek süreçleri, servis koordinasyonu ve eğitim materyalleri.",
+    ),
+    "koc_finans": BrandConfig(
+        key="koc_finans",
+        display_name="Koç Finans",
+        folder_name="Koç Finans",
+        logo_stem="koc_finans",
+        primary_color="#B8860B",
+        secondary_color="#FAF5E6",
+        badge_text="Finans",
+        description="Koç Finans kredi süreçleri, mevzuat ve müşteri bilgilendirme eğitim videoları.",
+    ),
+}
+
+# Tüm personelin yetki kısıtına takılmadan görebileceği ortak destekleyici eğitim klasörü
+PUBLIC_SUPPORT_BRAND = BrandConfig(
+    key="support_public",
+    display_name="Destekleyici Eğitimler",
+    folder_name="Destekleyici_Egitimler",
+    logo_stem="destekleyici",
+    primary_color="#F97316",
+    secondary_color="#FFF7ED",
+    badge_text="HERKESE AÇIK",
+    description="İletişim becerileri, stres yönetimi, hızlı sistem kullanımı ve tüm operasyonlar için ortak gelişim videoları.",
+)
+
+st.set_page_config(
+    page_title="Operasyon Eğitim Portalı",
+    page_icon="🎓",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
+
+
+def inject_global_styles() -> None:
+    """Modern kart, hero banner ve yüksek görünürlüklü tanıtım banner'ı stillerini yükler."""
+    st.markdown(
+        """
+        <style>
+        .hero-banner {
+            background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
+            padding: 28px 34px;
+            border-radius: 16px;
+            color: #ffffff;
+            margin-bottom: 24px;
+            box-shadow: 0 10px 25px rgba(15, 23, 42, 0.25);
+        }
+        .hero-banner h1 {
+            margin: 0;
+            font-size: 2rem;
+            font-weight: 700;
+            color: #ffffff;
+        }
+        .hero-banner p {
+            margin: 8px 0 0 0;
+            font-size: 1rem;
+            color: #cbd5e1;
+        }
+        .promo-banner {
+            background: linear-gradient(120deg, #ff6b00 0%, #e11d48 52%, #7c3aed 100%);
+            padding: 32px 36px;
+            border-radius: 18px;
+            color: #ffffff;
+            margin: 26px 0 14px 0;
+            box-shadow: 0 14px 34px rgba(225, 29, 72, 0.35);
+            border: 1px solid rgba(255, 255, 255, 0.28);
+            position: relative;
+        }
+        .promo-badge-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 12px;
+        }
+        .promo-badge {
+            background: #fef08a;
+            color: #7c2d12;
+            padding: 4px 12px;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 800;
+            letter-spacing: 0.5px;
+            text-transform: uppercase;
+        }
+        .promo-subbadge {
+            background: rgba(255, 255, 255, 0.22);
+            color: #ffffff;
+            padding: 4px 12px;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 700;
+        }
+        .promo-title {
+            margin: 0;
+            font-size: 1.9rem;
+            font-weight: 800;
+            color: #ffffff;
+            line-height: 1.25;
+        }
+        .promo-desc {
+            margin: 10px 0 16px 0;
+            font-size: 1.02rem;
+            color: #fff7ed;
+            max-width: 820px;
+        }
+        .promo-tags {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+        .promo-tag {
+            background: rgba(15, 23, 42, 0.28);
+            color: #ffffff;
+            padding: 5px 12px;
+            border-radius: 8px;
+            font-size: 0.85rem;
+            font-weight: 600;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+        }
+        .kpi-card {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 16px 20px;
+            text-align: center;
+        }
+        .kpi-value {
+            font-size: 1.8rem;
+            font-weight: 700;
+            color: #0f172a;
+            margin: 0;
+        }
+        .kpi-label {
+            font-size: 0.85rem;
+            color: #64748b;
+            margin: 4px 0 0 0;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def normalize_name(full_name: str) -> str:
+    """Türkçe karakter uyumlu şekilde isim-soyisim normalleştirir."""
+    cleaned: str = " ".join(full_name.strip().split())
+    return cleaned.translate(TR_LOWER_MAP).lower()
+
+
+def ensure_directories() -> None:
+    LOGO_DIR.mkdir(exist_ok=True)
+    for brand in BRANDS.values():
+        (VIDEO_DIR / brand.folder_name).mkdir(parents=True, exist_ok=True)
+    (VIDEO_DIR / PUBLIC_SUPPORT_BRAND.folder_name).mkdir(parents=True, exist_ok=True)
+
+
+def save_users(users: dict[str, dict[str, object]]) -> None:
+    USERS_DB_PATH.write_text(
+        json.dumps(users, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def load_users() -> dict[str, dict[str, object]]:
+    """users.json dosyasını okur; varsayılan yönetici eksikse otomatik ekler."""
+    users: dict[str, dict[str, object]] = {}
+    if USERS_DB_PATH.exists():
+        try:
+            raw_data = json.loads(USERS_DB_PATH.read_text(encoding="utf-8"))
+            if isinstance(raw_data, dict):
+                users = raw_data
+        except (json.JSONDecodeError, OSError):
+            users = {}
+
+    default_key: str = normalize_name("Tahsin Gürbüz")
+    if default_key not in users:
+        users[default_key] = {
+            "display_name": "Tahsin Gürbüz",
+            "brands": list(BRANDS.keys()),
+        }
+        save_users(users)
+
+    return users
+
+
+def find_brand_logo(logo_stem: str) -> Path | None:
+    for ext in (".png", ".jpg", ".jpeg", ".webp"):
+        candidate: Path = LOGO_DIR / f"{logo_stem}{ext}"
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def get_brand_videos(brand: BrandConfig) -> list[Path]:
+    target_dir: Path = VIDEO_DIR / brand.folder_name
+    if not target_dir.exists():
+        return []
+    return sorted(target_dir.glob("*.mp4"))
+
+
+def format_video_title(video_path: Path) -> str:
+    return video_path.stem.replace("_", " ").replace("-", " ").strip().title()
+
+
+def render_public_support_banner() -> None:
+    """Tüm kullanıcıların erişebileceği göz alıcı destekleyici eğitim banner'ı."""
+    support_videos: list[Path] = get_brand_videos(PUBLIC_SUPPORT_BRAND)
+    video_count_text: str = f"{len(support_videos)} Video Hazır"
+
+    st.markdown(
+        f"""
+        <div class="promo-banner">
+            <div class="promo-badge-row">
+                <span class="promo-badge">⭐ Herkese Açık</span>
+                <span class="promo-subbadge">🎬 {video_count_text}</span>
+            </div>
+            <h2 class="promo-title">🚀 Destekleyici Eğitimler & Gelişim Akademisi</h2>
+            <p class="promo-desc">
+                {PUBLIC_SUPPORT_BRAND.description} Tüm ekipler yetki sınırı olmadan hemen izleyebilir.
+            </p>
+            <div class="promo-tags">
+                <span class="promo-tag">💬 Etkili İletişim</span>
+                <span class="promo-tag">⚡ Hızlı Sistem Kullanımı</span>
+                <span class="promo-tag">🎯 Müşteri Memnuniyeti</span>
+                <span class="promo-tag">🛡️ Stres & Zaman Yönetimi</span>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    if st.button(
+        "▶ Destekleyici Eğitimleri Aç (Tüm Personele Açık)",
+        key="open_public_support",
+        type="primary",
+        use_container_width=True,
+    ):
+        st.session_state["selected_brand"] = PUBLIC_SUPPORT_BRAND.key
+        st.rerun()
+
+
+def render_login_page() -> None:
+    st.markdown(
+        """
+        <div class="hero-banner">
+            <h1>🎓 Operasyon Eğitim Portalı</h1>
+            <p>Marka bazlı eğitim videoları, güvenli yetki kontrolü ve merkezi öğrenme alanı.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    users = load_users()
+    total_videos: int = sum(len(get_brand_videos(b)) for b in BRANDS.values()) + len(
+        get_brand_videos(PUBLIC_SUPPORT_BRAND)
+    )
+
+    k1, k2, k3 = st.columns(3)
+    with k1:
+        st.markdown(
+            f'<div class="kpi-card"><p class="kpi-value">{len(BRANDS)}</p><p class="kpi-label">Aktif Operasyon Markası</p></div>',
+            unsafe_allow_html=True,
+        )
+    with k2:
+        st.markdown(
+            f'<div class="kpi-card"><p class="kpi-value">{total_videos}</p><p class="kpi-label">Toplam Eğitim Videosu</p></div>',
+            unsafe_allow_html=True,
+        )
+    with k3:
+        st.markdown(
+            f'<div class="kpi-card"><p class="kpi-value">{len(users)}</p><p class="kpi-label">Yetkili Personel</p></div>',
+            unsafe_allow_html=True,
+        )
+
+    st.write("")
+
+    _, center_col, _ = st.columns([1, 2.2, 1])
+    with center_col:
+        tab_user, tab_admin = st.tabs(["👤 Personel Girişi", "⚙️ Yönetici Paneli"])
+
+        with tab_user:
+            st.caption("Ad ve soyadınızı girerek yetkili olduğunuz eğitim klasörlerine erişin.")
+            name_input: str = st.text_input("Ad Soyad", placeholder="Örn: Tahsin Gürbüz")
+            if st.button("Portala Giriş Yap", type="primary", use_container_width=True):
+                user_key: str = normalize_name(name_input)
+                if user_key in users:
+                    st.session_state["mode"] = "user"
+                    st.session_state["current_user"] = users[user_key]
+                    st.session_state["selected_brand"] = None
+                    st.rerun()
+                else:
+                    st.error("Bu isim-soyisim için tanımlı bir erişim yetkisi bulunamadı.")
+
+        with tab_admin:
+            st.caption("Kullanıcı eklemek ve klasör yetkisi tanımlamak için yönetici şifresini girin.")
+            pwd_input: str = st.text_input("Yönetici Şifresi", type="password", placeholder="••••••••")
+            if st.button("Yönetici Girişi Yap", use_container_width=True):
+                if hmac.compare_digest(pwd_input, ADMIN_PASSWORD):
+                    st.session_state["mode"] = "admin"
+                    st.rerun()
+                else:
+                    st.error("Yönetici şifresi hatalı.")
+
+
+def render_admin_panel() -> None:
+    st.markdown(
+        """
+        <div class="hero-banner">
+            <h1>⚙️ Yönetici Paneli</h1>
+            <p>Personel ekleyin, silin ve operasyon klasörü erişim yetkilerini yönetin.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    if st.button("🚪 Oturumu Kapat"):
+        st.session_state.clear()
+        st.rerun()
+
+    users = load_users()
+
+    st.subheader("Yeni Personel Ekle / Yetki Güncelle")
+    with st.form("add_user_form", clear_on_submit=True):
+        c_name, c_brands = st.columns([1.2, 2])
+        with c_name:
+            new_name: str = st.text_input("Personel Ad Soyad", placeholder="Örn: Ayşe Yılmaz")
+        with c_brands:
+            selected_brands: list[str] = st.multiselect(
+                "Erişebileceği Klasörler",
+                options=list(BRANDS.keys()),
+                format_func=lambda k: BRANDS[k].display_name,
+            )
+        if st.form_submit_button("Yetkiyi Kaydet", type="primary"):
+            if not new_name.strip():
+                st.error("Lütfen geçerli bir Ad Soyad girin.")
+            elif not selected_brands:
+                st.error("En az bir operasyon klasörü seçmelisiniz.")
+            else:
+                key: str = normalize_name(new_name)
+                users[key] = {
+                    "display_name": " ".join(new_name.strip().split()).title(),
+                    "brands": selected_brands,
+                }
+                save_users(users)
+                st.success(f"**{new_name}** için yetkiler kaydedildi.")
+                st.rerun()
+
+    st.divider()
+    st.subheader(f"Kayıtlı Personel Listesi ({len(users)})")
+    for key, info in list(users.items()):
+        brand_labels: str = ", ".join(
+            BRANDS[b].display_name for b in info.get("brands", []) if b in BRANDS
+        )
+        c1, c2, c3 = st.columns([3, 5, 1], vertical_alignment="center")
+        c1.write(f"**{info.get('display_name', key)}**")
+        c2.write(brand_labels or "Yetki yok")
+        if c3.button("Sil", key=f"del_{key}"):
+            users.pop(key, None)
+            save_users(users)
+            st.rerun()
+
+
+def render_user_home(user_info: dict[str, object]) -> None:
+    allowed_keys: list[str] = [b for b in user_info.get("brands", []) if b in BRANDS]
+
+    st.markdown(
+        f"""
+        <div class="hero-banner">
+            <h1>🎓 Operasyon Eğitim Portalı</h1>
+            <p>Hoş geldiniz, <strong>{user_info.get('display_name', '')}</strong> — Erişiminiz olan {len(allowed_keys)} operasyon klasörü aşağıdadır.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    if st.button("🚪 Çıkış Yap"):
+        st.session_state.clear()
+        st.rerun()
+
+    st.write("")
+    if allowed_keys:
+        cols = st.columns(2)
+        for idx, b_key in enumerate(allowed_keys):
+            brand = BRANDS[b_key]
+            videos = get_brand_videos(brand)
+            logo_path = find_brand_logo(brand.logo_stem)
+
+            with cols[idx % 2]:
+                st.markdown(
+                    f"""
+                    <div style="
+                        border-top: 6px solid {brand.primary_color};
+                        background-color: {brand.secondary_color};
+                        padding: 20px 22px;
+                        border-radius: 12px;
+                        margin-bottom: 10px;
+                        box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+                    ">
+                        <div style="display:flex; justify-content:space-between; align-items:center;">
+                            <h3 style="margin:0; color:{brand.primary_color};">📁 {brand.display_name}</h3>
+                            <span style="
+                                background:{brand.primary_color};
+                                color:#fff;
+                                padding:3px 10px;
+                                border-radius:999px;
+                                font-size:0.75rem;
+                                font-weight:600;
+                            ">{brand.badge_text}</span>
+                        </div>
+                        <p style="margin:10px 0 6px 0; color:#334155; font-size:0.95rem;">{brand.description}</p>
+                        <span style="font-size:0.85rem; font-weight:700; color:{brand.primary_color};">
+                            🎬 {len(videos)} video yüklü
+                        </span>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                if logo_path is not None:
+                    st.image(str(logo_path), width=90)
+                if st.button(
+                    f"{brand.display_name} Klasörünü Aç",
+                    key=f"open_{brand.key}",
+                    use_container_width=True,
+                ):
+                    st.session_state["selected_brand"] = brand.key
+                    st.rerun()
+                st.write("")
+    else:
+        st.warning("Hesabınıza tanımlanmış özel bir marka klasörü bulunmuyor.")
+
+    # Marka kartlarının altında herkese açık, göze çarpan banner alanı
+    st.divider()
+    render_public_support_banner()
+
+
+def render_brand_folder(brand: BrandConfig) -> None:
+    if st.button("⬅️ Ana Sayfaya Dön"):
+        st.session_state["selected_brand"] = None
+        st.rerun()
+
+    logo_path = find_brand_logo(brand.logo_stem)
+    col_logo, col_info = st.columns([1, 5], vertical_alignment="center")
+    with col_logo:
+        if logo_path is not None:
+            st.image(str(logo_path), width=110)
+        else:
+            st.markdown(
+                f"<h1 style='color:{brand.primary_color}; margin:0;'>🎬</h1>",
+                unsafe_allow_html=True,
+            )
+    with col_info:
+        st.markdown(
+            f"""
+            <div style="
+                border-left: 8px solid {brand.primary_color};
+                background-color: {brand.secondary_color};
+                padding: 18px 22px;
+                border-radius: 10px;
+                margin-bottom: 16px;
+            ">
+                <h2 style="margin:0; color:{brand.primary_color};">{brand.display_name} Eğitim Klasörü</h2>
+                <p style="margin:4px 0 0 0; color:#334155;">{brand.description}</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    videos = get_brand_videos(brand)
+    if not videos:
+        st.info(
+            f"`egitim_sitesi/videolar/{brand.folder_name}/` klasörüne `.mp4` dosyaları eklendiğinde "
+            f"burada otomatik listelenecektir."
+        )
+        return
+
+    selected_video = st.selectbox(
+        "📺 İzlemek İstediğiniz Video",
+        options=videos,
+        format_func=format_video_title,
+    )
+    st.subheader(format_video_title(selected_video))
+    st.video(str(selected_video))
+
+
+def main() -> None:
+    ensure_directories()
+    inject_global_styles()
+    mode: str | None = st.session_state.get("mode")
+
+    if mode == "admin":
+        render_admin_panel()
+    elif mode == "user":
+        user_info: dict[str, object] = st.session_state.get("current_user", {})
+        selected_key: str | None = st.session_state.get("selected_brand")
+
+        # Herkese açık destekleyici eğitim klasörüne yetki kontrolü olmadan erişim
+        if selected_key == PUBLIC_SUPPORT_BRAND.key:
+            render_brand_folder(PUBLIC_SUPPORT_BRAND)
+        elif selected_key and selected_key in BRANDS and selected_key in user_info.get("brands", []):
+            render_brand_folder(BRANDS[selected_key])
+        else:
+            render_user_home(user_info)
+    else:
+        render_login_page()
+
+
+if __name__ == "__main__":
+    main()
