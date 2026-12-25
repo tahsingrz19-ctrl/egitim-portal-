@@ -2,14 +2,20 @@ from dataclasses import dataclass
 import hmac
 import json
 from pathlib import Path
+import secrets
 import streamlit as st
+from streamlit_cookies_controller import CookieController
 
 BASE_DIR: Path = Path(__file__).resolve().parent
 VIDEO_DIR: Path = BASE_DIR / "videolar"
 LOGO_DIR: Path = BASE_DIR / "logolar"
 USERS_DB_PATH: Path = BASE_DIR / "users.json"
+SESSIONS_DB_PATH: Path = BASE_DIR / "sessions.json"
 
 ADMIN_PASSWORD: str = "admin123"
+COOKIE_NAME: str = "egitim_session_token"
+COOKIE_MAX_AGE: int = 604800  # 7 gün (saniye)
+
 TR_LOWER_MAP = str.maketrans(
     {"İ": "i", "I": "ı", "Ğ": "ğ", "Ü": "ü", "Ş": "ş", "Ö": "ö", "Ç": "ç"}
 )
@@ -70,7 +76,6 @@ BRANDS: dict[str, BrandConfig] = {
     ),
 }
 
-# Tüm personelin yetki kısıtına takılmadan görebileceği ortak destekleyici eğitim klasörü
 PUBLIC_SUPPORT_BRAND = BrandConfig(
     key="support_public",
     display_name="Destekleyici Eğitimler",
@@ -88,6 +93,9 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="collapsed",
 )
+
+# Tarayıcı çerez yöneticisi (set_page_config sonrasında tanımlanmalıdır)
+cookie_controller = CookieController()
 
 
 def inject_global_styles() -> None:
@@ -122,7 +130,6 @@ def inject_global_styles() -> None:
             margin: 26px 0 14px 0;
             box-shadow: 0 14px 34px rgba(225, 29, 72, 0.35);
             border: 1px solid rgba(255, 255, 255, 0.28);
-            position: relative;
         }
         .promo-badge-row {
             display: flex;
@@ -241,6 +248,70 @@ def load_users() -> dict[str, dict[str, object]]:
     return users
 
 
+def load_sessions() -> dict[str, dict[str, str | None]]:
+    """Aktif oturum token'larını sessions.json dosyasından okur."""
+    if not SESSIONS_DB_PATH.exists():
+        return {}
+    try:
+        raw_data = json.loads(SESSIONS_DB_PATH.read_text(encoding="utf-8"))
+        return raw_data if isinstance(raw_data, dict) else {}
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def save_sessions(sessions: dict[str, dict[str, str | None]]) -> None:
+    SESSIONS_DB_PATH.write_text(
+        json.dumps(sessions, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def create_persistent_session(mode: str, user_key: str | None = None) -> None:
+    """Rastgele token üretip hem sessions.json dosyasına hem tarayıcı çerezine kaydeder."""
+    token: str = secrets.token_urlsafe(16)
+    sessions = load_sessions()
+    sessions[token] = {"mode": mode, "user_key": user_key}
+    save_sessions(sessions)
+    cookie_controller.set(COOKIE_NAME, token, max_age=COOKIE_MAX_AGE)
+
+
+def restore_session_from_cookie() -> None:
+    """Sayfa yenilendiğinde (F5) tarayıcı çerezindeki token'ı kontrol edip oturumu geri yükler."""
+    if st.session_state.get("mode"):
+        return
+
+    token: str | None = cookie_controller.get(COOKIE_NAME)
+    if not token:
+        return
+
+    sessions = load_sessions()
+    session_data = sessions.get(token)
+    if not session_data:
+        return
+
+    mode: str | None = session_data.get("mode")
+    if mode == "admin":
+        st.session_state["mode"] = "admin"
+    elif mode == "user":
+        user_key: str | None = session_data.get("user_key")
+        users = load_users()
+        if user_key and user_key in users:
+            st.session_state["mode"] = "user"
+            st.session_state["current_user"] = users[user_key]
+
+
+def clear_persistent_session() -> None:
+    """Çıkış yapıldığında token'ı dosyadan, çerezden ve bellekten siler."""
+    token: str | None = cookie_controller.get(COOKIE_NAME)
+    if token:
+        sessions = load_sessions()
+        if token in sessions:
+            sessions.pop(token, None)
+            save_sessions(sessions)
+    cookie_controller.remove(COOKIE_NAME)
+    st.session_state.clear()
+
+
 def find_brand_logo(logo_stem: str) -> Path | None:
     for ext in (".png", ".jpg", ".jpeg", ".webp"):
         candidate: Path = LOGO_DIR / f"{logo_stem}{ext}"
@@ -261,7 +332,7 @@ def format_video_title(video_path: Path) -> str:
 
 
 def render_public_support_banner() -> None:
-    """Tüm kullanıcıların erişebileceği göz alıcı destekleyici eğitim banner'ı."""
+    """Tüm kullanıcıların erişebileceği yüksek görünürlüklü destekleyici eğitim banner'ı."""
     support_videos: list[Path] = get_brand_videos(PUBLIC_SUPPORT_BRAND)
     video_count_text: str = f"{len(support_videos)} Video Hazır"
 
@@ -345,6 +416,7 @@ def render_login_page() -> None:
                     st.session_state["mode"] = "user"
                     st.session_state["current_user"] = users[user_key]
                     st.session_state["selected_brand"] = None
+                    create_persistent_session(mode="user", user_key=user_key)
                     st.rerun()
                 else:
                     st.error("Bu isim-soyisim için tanımlı bir erişim yetkisi bulunamadı.")
@@ -355,6 +427,7 @@ def render_login_page() -> None:
             if st.button("Yönetici Girişi Yap", use_container_width=True):
                 if hmac.compare_digest(pwd_input, ADMIN_PASSWORD):
                     st.session_state["mode"] = "admin"
+                    create_persistent_session(mode="admin")
                     st.rerun()
                 else:
                     st.error("Yönetici şifresi hatalı.")
@@ -372,7 +445,7 @@ def render_admin_panel() -> None:
     )
 
     if st.button("🚪 Oturumu Kapat"):
-        st.session_state.clear()
+        clear_persistent_session()
         st.rerun()
 
     users = load_users()
@@ -432,7 +505,7 @@ def render_user_home(user_info: dict[str, object]) -> None:
     )
 
     if st.button("🚪 Çıkış Yap"):
-        st.session_state.clear()
+        clear_persistent_session()
         st.rerun()
 
     st.write("")
@@ -486,7 +559,6 @@ def render_user_home(user_info: dict[str, object]) -> None:
     else:
         st.warning("Hesabınıza tanımlanmış özel bir marka klasörü bulunmuyor.")
 
-    # Marka kartlarının altında herkese açık, göze çarpan banner alanı
     st.divider()
     render_public_support_banner()
 
@@ -543,6 +615,8 @@ def render_brand_folder(brand: BrandConfig) -> None:
 def main() -> None:
     ensure_directories()
     inject_global_styles()
+    restore_session_from_cookie()
+
     mode: str | None = st.session_state.get("mode")
 
     if mode == "admin":
@@ -551,7 +625,6 @@ def main() -> None:
         user_info: dict[str, object] = st.session_state.get("current_user", {})
         selected_key: str | None = st.session_state.get("selected_brand")
 
-        # Herkese açık destekleyici eğitim klasörüne yetki kontrolü olmadan erişim
         if selected_key == PUBLIC_SUPPORT_BRAND.key:
             render_brand_folder(PUBLIC_SUPPORT_BRAND)
         elif selected_key and selected_key in BRANDS and selected_key in user_info.get("brands", []):
