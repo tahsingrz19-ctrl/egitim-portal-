@@ -10,6 +10,7 @@ import streamlit as st
 BASE_DIR: Path = Path(__file__).resolve().parent
 VIDEO_DIR: Path = BASE_DIR / "videolar"
 LOGO_DIR: Path = BASE_DIR / "logolar"
+KB_DIR: Path = BASE_DIR / "bilgi_bankasi"
 USERS_DB_PATH: Path = BASE_DIR / "users.json"
 SESSIONS_DB_PATH: Path = BASE_DIR / "sessions.json"
 
@@ -204,13 +205,13 @@ def inject_global_styles() -> None:
 
 
 def normalize_name(full_name: str) -> str:
-    """Türkçe karakter uyumlu şekilde isim-soyisim normalleştirir."""
     cleaned: str = " ".join(full_name.strip().split())
     return cleaned.translate(TR_LOWER_MAP).lower()
 
 
 def ensure_directories() -> None:
     LOGO_DIR.mkdir(exist_ok=True)
+    KB_DIR.mkdir(exist_ok=True)
     for brand in BRANDS.values():
         (VIDEO_DIR / brand.folder_name).mkdir(parents=True, exist_ok=True)
     (VIDEO_DIR / PUBLIC_SUPPORT_BRAND.folder_name).mkdir(parents=True, exist_ok=True)
@@ -224,7 +225,6 @@ def save_users(users: dict[str, dict[str, object]]) -> None:
 
 
 def load_users() -> dict[str, dict[str, object]]:
-    """users.json dosyasını okur; varsayılan yönetici eksikse otomatik ekler."""
     users: dict[str, dict[str, object]] = {}
     if USERS_DB_PATH.exists():
         try:
@@ -246,7 +246,6 @@ def load_users() -> dict[str, dict[str, object]]:
 
 
 def load_sessions() -> dict[str, dict[str, str | None]]:
-    """Aktif oturum token'larını sessions.json dosyasından okur."""
     if not SESSIONS_DB_PATH.exists():
         return {}
     try:
@@ -264,7 +263,6 @@ def save_sessions(sessions: dict[str, dict[str, str | None]]) -> None:
 
 
 def create_persistent_session(mode: str, user_key: str | None = None) -> None:
-    """Rastgele token üretip sessions.json dosyasına ve URL query parametresine yazar."""
     token: str = secrets.token_urlsafe(16)
     sessions = load_sessions()
     sessions[token] = {"mode": mode, "user_key": user_key}
@@ -273,7 +271,6 @@ def create_persistent_session(mode: str, user_key: str | None = None) -> None:
 
 
 def restore_session_from_url() -> None:
-    """Sayfa yenilendiğinde (F5) URL'deki ?session=... parametresinden oturumu geri yükler."""
     if st.session_state.get("mode"):
         return
 
@@ -299,7 +296,6 @@ def restore_session_from_url() -> None:
 
 
 def clear_persistent_session() -> None:
-    """Çıkış yapıldığında oturum anahtarını dosyadan, URL'den ve bellekten siler."""
     token: str | None = st.query_params.get("session")
     if token:
         sessions = load_sessions()
@@ -325,24 +321,53 @@ def get_brand_videos(brand: BrandConfig) -> list[Path]:
     return sorted(target_dir.glob("*.mp4"))
 
 
+def load_brand_knowledge_base(brand: BrandConfig) -> str:
+    """bilgi_bankasi/ klasöründeki markaya ait .txt/.md dokümanını okur."""
+    for ext in (".txt", ".md"):
+        kb_file: Path = KB_DIR / f"{brand.folder_name}{ext}"
+        if kb_file.exists():
+            try:
+                return kb_file.read_text(encoding="utf-8").strip()
+            except OSError:
+                return ""
+    return ""
+
+
 def format_video_title(video_path: Path) -> str:
     return video_path.stem.replace("_", " ").replace("-", " ").strip().title()
 
 
 def get_ai_client() -> genai.Client | None:
-    """st.secrets üzerinden GEMINI_API_KEY okuyarak Gemini istemcisini başlatır."""
     api_key: str | None = st.secrets.get("GEMINI_API_KEY")
     if not api_key:
         return None
     return genai.Client(api_key=api_key)
 
 
-def render_ai_assistant(brand_name: str, brand_context: str = "") -> None:
+def build_strict_system_prompt(brand_name: str, knowledge_text: str) -> str:
+    """Modelin yalnızca verilen süreç dokümanına bağlı kalmasını sağlayan katı prompt."""
+    return (
+        f"### ROL\n"
+        f"Sen '{brand_name}' için çalışan resmi bir Eğitim ve Süreç Asistanısın.\n\n"
+        f"### KESİN KURALLAR\n"
+        f"1. **Sadece Kaynak Kullan:** Yalnızca aşağıdaki 'BİLGİ BANKASI' bölümünde açıkça yazan "
+        f"bilgilere dayanarak yanıt ver.\n"
+        f"2. **Genel Bilgi ve Tahmin Yasağı:** Kendi genel bilgini, varsayımlarını veya "
+        f"bilgi bankasında yer almayan dış bilgileri KESİNLİKLE ekleme.\n"
+        f"3. **Bilgi Yoksa Reddet:** Sorulan soru 'BİLGİ BANKASI' içinde yer almıyorsa veya "
+        f"süreç dışıysa yalnızca şu cümleyi yaz:\n"
+        f"   \"Bu bilgi mevcut {brand_name} eğitim dokümanlarında yer almıyor. Lütfen takım liderinize danışın.\"\n"
+        f"4. **Üslup:** Türkçe, kısa, net ve madde işaretli yanıt ver.\n\n"
+        f"### BİLGİ BANKASI ({brand_name})\n"
+        f"{knowledge_text if knowledge_text else 'HENÜZ BU ALAN İÇİN EK SÜREÇ DOKÜMANI EKLENMEDİ.'}"
+    )
+
+
+def render_ai_assistant(brand_name: str, knowledge_text: str = "") -> None:
     """Sağ alt köşede küçük yuvarlak destek ikonu ve 380px sabit açılır sohbet paneli."""
     st.markdown(
         """
         <style>
-        /* Ana popover kapsayıcısını tam genişlikten kurtarıp sağ alta sabitle */
         div[data-testid="stPopover"] {
             position: fixed !important;
             bottom: 58px !important;
@@ -351,7 +376,6 @@ def render_ai_assistant(brand_name: str, brand_context: str = "") -> None:
             max-width: fit-content !important;
             z-index: 99999 !important;
         }
-        /* Küçük yuvarlak destek simgesi */
         div[data-testid="stPopover"] > button {
             width: 56px !important;
             height: 56px !important;
@@ -372,7 +396,6 @@ def render_ai_assistant(brand_name: str, brand_context: str = "") -> None:
             transform: scale(1.06);
             box-shadow: 0 12px 28px rgba(37, 99, 235, 0.65) !important;
         }
-        /* Açılan sağ alt sohbet penceresi boyutu */
         div[data-testid="stPopoverBody"] {
             width: 380px !important;
             max-width: 90vw !important;
@@ -380,7 +403,6 @@ def render_ai_assistant(brand_name: str, brand_context: str = "") -> None:
             padding: 16px !important;
             box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45) !important;
         }
-        /* Varsayılan ok ikonunu gizle, sadece destek simgesi görünsün */
         div[data-testid="stPopover"] > button svg {
             display: none !important;
         }
@@ -391,7 +413,7 @@ def render_ai_assistant(brand_name: str, brand_context: str = "") -> None:
 
     with st.popover("🎧", help=f"{brand_name} Canlı Eğitim Asistanı"):
         st.markdown(f"#### 🎧 {brand_name} Eğitim Asistanı")
-        st.caption("Süreçler ve eğitim içerikleri hakkında soru sorabilirsiniz.")
+        st.caption("Yalnızca tanımlı operasyon süreçlerine göre yanıt verir.")
 
         client: genai.Client | None = get_ai_client()
         if client is None:
@@ -414,7 +436,7 @@ def render_ai_assistant(brand_name: str, brand_context: str = "") -> None:
         with st.form(key=f"ai_form_{brand_name}", clear_on_submit=True):
             user_prompt: str = st.text_input(
                 "Sorunuz",
-                placeholder=f"{brand_name} hakkında bir soru yazın...",
+                placeholder=f"{brand_name} hakkında soru yazın...",
                 label_visibility="collapsed",
             )
             submitted: bool = st.form_submit_button(
@@ -427,12 +449,9 @@ def render_ai_assistant(brand_name: str, brand_context: str = "") -> None:
             clean_prompt: str = user_prompt.strip()
             st.session_state[history_key].append({"role": "user", "content": clean_prompt})
 
-            system_instruction: str = (
-                f"Sen {brand_name} operasyonu için görev yapan yardımcı bir eğitim asistanısın. "
-                "Yalnızca operasyon süreçleri, müşteri ilişkileri ve sağlanan eğitim bağlamı "
-                "doğrultusunda kısa, net ve Türkçe yanıt ver. Bilmediğin veya bağlamda yer almayan "
-                "özel şirket kuralları için tahminde bulunma, takım liderine yönlendir.\n"
-                f"Ek Bağlam:\n{brand_context}"
+            system_instruction: str = build_strict_system_prompt(
+                brand_name=brand_name,
+                knowledge_text=knowledge_text,
             )
 
             with st.spinner("Yanıt hazırlanıyor..."):
@@ -442,7 +461,7 @@ def render_ai_assistant(brand_name: str, brand_context: str = "") -> None:
                         contents=clean_prompt,
                         config=types.GenerateContentConfig(
                             system_instruction=system_instruction,
-                            temperature=0.3,
+                            temperature=0.0,
                         ),
                     )
                     reply_text: str = response.text or "Yanıt üretilemedi."
@@ -455,7 +474,6 @@ def render_ai_assistant(brand_name: str, brand_context: str = "") -> None:
 
 
 def render_public_support_banner() -> None:
-    """Tüm kullanıcıların erişebileceği yüksek görünürlüklü destekleyici eğitim banner'ı."""
     support_videos: list[Path] = get_brand_videos(PUBLIC_SUPPORT_BRAND)
     video_count_text: str = f"{len(support_videos)} Video Hazır"
 
@@ -685,6 +703,17 @@ def render_user_home(user_info: dict[str, object]) -> None:
     st.divider()
     render_public_support_banner()
 
+    # Ana sayfa için yüzen yapay zeka asistanı
+    allowed_names: str = ", ".join(BRANDS[b].display_name for b in allowed_keys) or "Yok"
+    home_context: str = (
+        f"Portal: Operasyon Eğitim Portalı\n"
+        f"Kullanıcı: {user_info.get('display_name', '')}\n"
+        f"Kullanıcının erişebildiği markalar: {allowed_names}\n"
+        f"Destekleyici Eğitimler klasörü tüm personele açıktır.\n"
+        f"Kullanıcı bir marka hakkında detaylı eğitim veya süreç sorarsa ilgili klasöre girmesini söyle."
+    )
+    render_ai_assistant(brand_name="Genel Operasyon", knowledge_text=home_context)
+
 
 def render_brand_folder(brand: BrandConfig) -> None:
     if st.button("⬅️ Ana Sayfaya Dön"):
@@ -721,7 +750,7 @@ def render_brand_folder(brand: BrandConfig) -> None:
     videos = get_brand_videos(brand)
     if not videos:
         st.info(
-            f"`egitim_sitesi/videolar/{brand.folder_name}/` klasörüne `.mp4` dosyaları eklendiğinde "
+            f"`videolar/{brand.folder_name}/` klasörüne `.mp4` dosyaları eklendiğinde "
             f"burada otomatik listelenecektir."
         )
     else:
@@ -733,14 +762,8 @@ def render_brand_folder(brand: BrandConfig) -> None:
         st.subheader(format_video_title(selected_video))
         st.video(str(selected_video))
 
-    # Sağ alt köşede küçük yuvarlak destek ikonu ile asistanı çalıştır
-    video_titles: str = ", ".join(format_video_title(v) for v in videos) or "Henüz video yok"
-    context_text: str = (
-        f"Marka: {brand.display_name}\n"
-        f"Açıklama: {brand.description}\n"
-        f"Mevcut Eğitim Videoları: {video_titles}"
-    )
-    render_ai_assistant(brand_name=brand.display_name, brand_context=context_text)
+    kb_text: str = load_brand_knowledge_base(brand)
+    render_ai_assistant(brand_name=brand.display_name, knowledge_text=kb_text)
 
 
 def main() -> None:
