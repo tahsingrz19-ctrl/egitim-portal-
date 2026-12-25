@@ -14,7 +14,7 @@ USERS_DB_PATH: Path = BASE_DIR / "users.json"
 SESSIONS_DB_PATH: Path = BASE_DIR / "sessions.json"
 
 ADMIN_PASSWORD: str = "admin123"
-AI_MODEL_NAME: str = "gemini-2.5-flash"
+AI_MODEL_NAME: str = "gemini-3.5-flash-lite"
 
 TR_LOWER_MAP = str.maketrans(
     {"İ": "i", "I": "ı", "Ğ": "ğ", "Ü": "ü", "Ş": "ş", "Ö": "ö", "Ç": "ç"}
@@ -338,66 +338,100 @@ def get_ai_client() -> genai.Client | None:
 
 
 def render_ai_assistant(brand_name: str, brand_context: str = "") -> None:
-    """Temsilcinin eğitim içeriği hakkında soru sorabileceği sohbet asistanı."""
-    st.divider()
-    st.subheader(f"🤖 {brand_name} Eğitim Asistanı")
-    st.caption(
-        "Eğitim videoları, operasyon kuralları veya süreçler hakkında soru sorabilirsiniz."
+    """Ekranın sağ alt köşesinde açılır ikon (popover) olarak çalışan eğitim asistanı."""
+    # st.popover kapsayıcısını ekranın sağ alt köşesine sabitler
+    st.markdown(
+        """
+        <style>
+        div[data-testid="stPopover"] {
+            position: fixed;
+            bottom: 24px;
+            right: 24px;
+            z-index: 9999;
+        }
+        div[data-testid="stPopover"] > button {
+            border-radius: 999px;
+            padding: 12px 20px;
+            background: linear-gradient(135deg, #2563eb 0%, #7c3aed 100%);
+            color: #ffffff;
+            border: none;
+            box-shadow: 0 8px 24px rgba(37, 99, 235, 0.45);
+            font-weight: 700;
+        }
+        div[data-testid="stPopover"] > button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 28px rgba(37, 99, 235, 0.6);
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
     )
 
-    client: genai.Client | None = get_ai_client()
-    if client is None:
-        st.info(
-            "Yapay zeka asistanını aktif etmek için Streamlit Cloud Secrets ayarlarına "
-            "`GEMINI_API_KEY` anahtarını ekleyin."
-        )
-        return
+    with st.popover("🤖", help=f"{brand_name} Eğitim Asistanını Aç"):
+        st.markdown(f"### 🤖 {brand_name} Eğitim Asistanı")
+        st.caption("Süreçler ve eğitim içerikleri hakkında soru sorabilirsiniz.")
 
-    history_key: str = f"chat_history_{brand_name}"
-    if history_key not in st.session_state:
-        st.session_state[history_key] = []
+        client: genai.Client | None = get_ai_client()
+        if client is None:
+            st.warning(
+                "Asistanı aktif etmek için Streamlit Cloud Secrets ayarlarına "
+                "`GEMINI_API_KEY` anahtarını ekleyin."
+            )
+            return
 
-    for msg in st.session_state[history_key]:
-        with st.chat_message(msg["role"]):
-            st.markdown(msg["content"])
+        history_key: str = f"chat_history_{brand_name}"
+        if history_key not in st.session_state:
+            st.session_state[history_key] = []
 
-    user_prompt: str | None = st.chat_input(
-        f"{brand_name} hakkında bir soru sorun...",
-        key=f"chat_input_{brand_name}",
-    )
-    if not user_prompt:
-        return
+        # Sohbet geçmişini kaydırılabilir sabit yükseklikli kutuda göster
+        chat_box = st.container(height=280)
+        with chat_box:
+            for msg in st.session_state[history_key]:
+                with st.chat_message(msg["role"]):
+                    st.markdown(msg["content"])
 
-    st.session_state[history_key].append({"role": "user", "content": user_prompt})
-    with st.chat_message("user"):
-        st.markdown(user_prompt)
+        # Popover içinde st.chat_input yerine form + text_input daha kararlı çalışır
+        with st.form(key=f"ai_form_{brand_name}", clear_on_submit=True):
+            user_prompt: str = st.text_input(
+                "Sorunuz",
+                placeholder=f"{brand_name} hakkında bir soru yazın...",
+                label_visibility="collapsed",
+            )
+            submitted: bool = st.form_submit_button(
+                "Gönder",
+                type="primary",
+                use_container_width=True,
+            )
 
-    system_instruction: str = (
-        f"Sen {brand_name} operasyonu için görev yapan yardımcı bir eğitim asistanısın. "
-        "Yalnızca operasyon süreçleri, müşteri ilişkileri ve sağlanan eğitim bağlamı "
-        "doğrultusunda kısa, net ve Türkçe yanıt ver. Bilmediğin veya bağlamda yer almayan "
-        "özel şirket kuralları için tahminde bulunma, takım liderine yönlendir.\n"
-        f"Ek Bağlam:\n{brand_context}"
-    )
+        if submitted and user_prompt.strip():
+            clean_prompt: str = user_prompt.strip()
+            st.session_state[history_key].append({"role": "user", "content": clean_prompt})
 
-    with st.chat_message("assistant"):
-        with st.spinner("Yanıt hazırlanıyor..."):
-            try:
-                response = client.models.generate_content(
-                    model=AI_MODEL_NAME,
-                    contents=user_prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_instruction,
-                        temperature=0.3,
-                    ),
-                )
-                reply_text: str = response.text or "Yanıt üretilemedi."
-                st.markdown(reply_text)
-                st.session_state[history_key].append(
-                    {"role": "assistant", "content": reply_text}
-                )
-            except Exception as exc:
-                st.error(f"Asistan hatası: {exc}")
+            system_instruction: str = (
+                f"Sen {brand_name} operasyonu için görev yapan yardımcı bir eğitim asistanısın. "
+                "Yalnızca operasyon süreçleri, müşteri ilişkileri ve sağlanan eğitim bağlamı "
+                "doğrultusunda kısa, net ve Türkçe yanıt ver. Bilmediğin veya bağlamda yer almayan "
+                "özel şirket kuralları için tahminde bulunma, takım liderine yönlendir.\n"
+                f"Ek Bağlam:\n{brand_context}"
+            )
+
+            with st.spinner("Yanıt hazırlanıyor..."):
+                try:
+                    response = client.models.generate_content(
+                        model=AI_MODEL_NAME,
+                        contents=clean_prompt,
+                        config=types.GenerateContentConfig(
+                            system_instruction=system_instruction,
+                            temperature=0.3,
+                        ),
+                    )
+                    reply_text: str = response.text or "Yanıt üretilemedi."
+                    st.session_state[history_key].append(
+                        {"role": "assistant", "content": reply_text}
+                    )
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Asistan hatası: {exc}")
 
 
 def render_public_support_banner() -> None:
@@ -679,7 +713,7 @@ def render_brand_folder(brand: BrandConfig) -> None:
         st.subheader(format_video_title(selected_video))
         st.video(str(selected_video))
 
-    # Marka bağlamıyla yapay zeka asistanını video alanının altında çalıştır
+    # Sağ alt köşede yüzen yapay zeka eğitim asistanı ikonunu oluştur
     video_titles: str = ", ".join(format_video_title(v) for v in videos) or "Henüz video yok"
     context_text: str = (
         f"Marka: {brand.display_name}\n"
