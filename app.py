@@ -3,10 +3,12 @@ import secrets
 import smtplib
 import time
 import uuid
+from datetime import datetime
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
 import streamlit as st
 from google import genai
 from google.genai import errors, types
@@ -23,6 +25,7 @@ st.set_page_config(
 BASE_DIR: Path = Path(__file__).parent
 USERS_FILE: Path = BASE_DIR / "users.json"
 SESSIONS_FILE: Path = BASE_DIR / "sessions.json"
+ANALYTICS_FILE: Path = BASE_DIR / "analytics.json"
 LOGOS_DIR: Path = BASE_DIR / "logolar"
 VIDEOS_DIR: Path = BASE_DIR / "videolar"
 KB_DIR: Path = BASE_DIR / "bilgi_bankasi"
@@ -78,6 +81,28 @@ def load_json(path: Path, default: Any) -> Any:
 def save_json(path: Path, data: Any) -> None:
     """Veriyi UTF-8 formatında JSON dosyasına kaydeder."""
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def log_event(
+    email: str,
+    event_type: str,
+    brand: str = "",
+    video_title: str = "",
+) -> None:
+    """Kullanıcı giriş ('login') veya video izleme ('video_view') olayını analytics.json'a kaydeder."""
+    events: Any = load_json(ANALYTICS_FILE, [])
+    if not isinstance(events, list):
+        events = []
+    events.append(
+        {
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "email": email.strip().lower(),
+            "event_type": event_type,
+            "brand": brand,
+            "video_title": video_title,
+        }
+    )
+    save_json(ANALYTICS_FILE, events)
 
 
 def normalize_users_dict(raw_data: Any) -> dict[str, dict[str, Any]]:
@@ -162,7 +187,6 @@ def send_gmail_otp(to_email: str, code: str) -> tuple[bool, str]:
     smtp_host: str = st.secrets.get("SMTP_HOST", "smtp.gmail.com")
     smtp_port: int = int(st.secrets.get("SMTP_PORT", 465))
     smtp_user: str = st.secrets.get("SMTP_USER", "")
-    # Uygulama şifresindeki olası boşlukları temizler
     smtp_pass: str = str(st.secrets.get("SMTP_PASSWORD", "")).replace(" ", "")
 
     if not smtp_user or not smtp_pass:
@@ -214,7 +238,6 @@ def ask_gemini_assistant(user_question: str, kb_content: str = "") -> str:
     if not api_key:
         return "GEMINI_API_KEY gizli anahtarı tanımlı değil."
 
-    # Aynı soru tekrar sorulduğunda API kotası harcamadan önbellekten döndür
     cache_key: str = f"qa_cache_{user_question.strip().lower()}"
     if cache_key in st.session_state:
         return st.session_state[cache_key]
@@ -233,7 +256,7 @@ def ask_gemini_assistant(user_question: str, kb_content: str = "") -> str:
 
     client = genai.Client(api_key=api_key)
 
-    # 1. Aşama: Önce aramasız (düşük kota tüketen) modellerle sırayla dene
+    # 1. Aşama: Düşük kotalı aramasız modellerle sırayla dene
     for model_name in FALLBACK_MODELS:
         try:
             response = client.models.generate_content(
@@ -255,7 +278,7 @@ def ask_gemini_assistant(user_question: str, kb_content: str = "") -> str:
         except Exception:
             continue
 
-    # 2. Aşama: Google Search (canlı web araması) ile tek seferlik son deneme
+    # 2. Aşama: Google Search (canlı web araması) ile son deneme
     try:
         response = client.models.generate_content(
             model=FALLBACK_MODELS[0],
@@ -304,11 +327,14 @@ def init_session() -> None:
 
 
 def login_user(email: str) -> None:
-    """Kullanıcıyı doğrular ve kalıcı oturum anahtarı oluşturur."""
+    """Kullanıcıyı doğrular, kalıcı oturum anahtarı oluşturur ve giriş olayını loglar."""
     token: str = str(uuid.uuid4())
     sessions: dict[str, Any] = load_json(SESSIONS_FILE, {})
     sessions[token] = email
     save_json(SESSIONS_FILE, sessions)
+
+    # Raporlama için giriş kaydını ekle
+    log_event(email=email, event_type="login")
 
     allowed: list[str] = get_allowed_brands(email)
     st.session_state["authenticated"] = True
@@ -332,9 +358,113 @@ def logout_user() -> None:
     st.session_state["pending_otp"] = None
 
 
+# --- Raporlama Arayüzü ---
+def render_analytics_dashboard() -> None:
+    """Yönetici paneli için giriş ve video izlenme raporlama ekranını çizer."""
+    events: Any = load_json(ANALYTICS_FILE, [])
+    if not isinstance(events, list) or not events:
+        st.info("Henüz kaydedilmiş giriş veya video izleme verisi bulunmuyor.")
+        return
+
+    df: pd.DataFrame = pd.DataFrame(events)
+
+    login_df: pd.DataFrame = df[df["event_type"] == "login"]
+    view_df: pd.DataFrame = df[df["event_type"] == "video_view"]
+
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Toplam Giriş", len(login_df))
+    m2.metric("Toplam Video İzleme", len(view_df))
+    m3.metric("Aktif Kullanıcı", int(df["email"].nunique()))
+
+    st.divider()
+
+    # Filtreler
+    f1, f2 = st.columns(2)
+    all_emails: list[str] = ["Tümü"] + sorted(df["email"].unique().tolist())
+    selected_email: str = f1.selectbox("Kullanıcı Filtresi", all_emails, key="rep_email")
+
+    filtered_df: pd.DataFrame = (
+        df if selected_email == "Tümü" else df[df["email"] == selected_email]
+    )
+
+    if not view_df.empty:
+        all_brands: list[str] = ["Tümü"] + sorted(
+            [b for b in view_df["brand"].unique().tolist() if b]
+        )
+        selected_brand: str = f2.selectbox("Marka Filtresi", all_brands, key="rep_brand")
+        if selected_brand != "Tümü":
+            filtered_df = filtered_df[
+                (filtered_df["brand"] == selected_brand)
+                | (filtered_df["event_type"] == "login")
+            ]
+
+    # 1. Kullanıcı Giriş Özeti
+    st.markdown("#### 👤 Kullanıcı Giriş Özeti")
+    f_logins: pd.DataFrame = filtered_df[filtered_df["event_type"] == "login"]
+    if not f_logins.empty:
+        login_summary: pd.DataFrame = (
+            f_logins.groupby("email", as_index=False)
+            .agg(
+                giris_sayisi=("timestamp", "count"),
+                son_giris=("timestamp", "max"),
+            )
+            .sort_values("giris_sayisi", ascending=False)
+            .rename(
+                columns={
+                    "email": "E-posta",
+                    "giris_sayisi": "Giriş Sayısı",
+                    "son_giris": "Son Giriş Tarihi",
+                }
+            )
+        )
+        st.dataframe(login_summary, use_container_width=True, hide_index=True)
+    else:
+        st.caption("Seçili filtreye ait giriş kaydı yok.")
+
+    # 2. Kullanıcı x Video İzlenme Özeti
+    st.markdown("#### 🎬 Video İzlenme Detayı (Kullanıcı Bazlı)")
+    f_views: pd.DataFrame = filtered_df[filtered_df["event_type"] == "video_view"]
+    if not f_views.empty:
+        view_summary: pd.DataFrame = (
+            f_views.groupby(["email", "brand", "video_title"], as_index=False)
+            .agg(
+                izlenme_sayisi=("timestamp", "count"),
+                son_izleme=("timestamp", "max"),
+            )
+            .sort_values("izlenme_sayisi", ascending=False)
+            .rename(
+                columns={
+                    "email": "E-posta",
+                    "brand": "Marka",
+                    "video_title": "Video Adı",
+                    "izlenme_sayisi": "İzlenme Sayısı",
+                    "son_izleme": "Son İzleme",
+                }
+            )
+        )
+        st.dataframe(view_summary, use_container_width=True, hide_index=True)
+
+        # 3. En Çok İzlenen Videolar Grafiği
+        st.markdown("#### 📈 En Çok İzlenen Videolar")
+        st.bar_chart(f_views["video_title"].value_counts().head(10))
+    else:
+        st.caption("Seçili filtreye ait video izleme kaydı yok.")
+
+    # 4. Excel ile uyumlu UTF-8 BOM CSV Dışa Aktarma
+    csv_bytes: bytes = filtered_df.to_csv(index=False).encode("utf-8-sig")
+    st.download_button(
+        label="📥 Detaylı Raporu İndir (CSV / Excel)",
+        data=csv_bytes,
+        file_name=f"egitim_raporu_{datetime.now().strftime('%Y%m%d')}.csv",
+        mime="text/csv",
+        type="primary",
+        use_container_width=True,
+    )
+
+
 # --- Arayüz Bileşenleri ---
 def render_admin_panel() -> None:
-    """Kullanıcı e-postası ekleme, marka yetkilendirme ve silme işlemlerini görsel kartlarla sunar."""
+    """Kullanıcı ekleme, yetkilendirme ve raporlama sekmelerini görsel kartlarla sunar."""
     users_db: dict[str, dict[str, Any]] = load_users_db()
     all_brand_names: list[str] = list(BRANDS.keys())
 
@@ -342,7 +472,9 @@ def render_admin_panel() -> None:
     stat1.metric("Yetkili E-posta", len(users_db))
     stat2.metric("Aktif Marka", len(all_brand_names))
 
-    tab_add, tab_manage = st.tabs(["➕ Yeni E-posta Ekle", "📋 Kayıtlı Kullanıcılar & Yetkiler"])
+    tab_add, tab_manage, tab_reports = st.tabs(
+        ["➕ Yeni E-posta Ekle", "📋 Kayıtlı Kullanıcılar & Yetkiler", "📊 Raporlama"]
+    )
 
     with tab_add:
         with st.container(border=True):
@@ -374,34 +506,36 @@ def render_admin_panel() -> None:
     with tab_manage:
         if not users_db:
             st.info("Henüz kayıtlı e-posta bulunmuyor.")
-            return
+        else:
+            for idx, (u_email, u_data) in enumerate(sorted(users_db.items())):
+                current_brands: list[str] = u_data.get("brands", all_brand_names)
 
-        for idx, (u_email, u_data) in enumerate(sorted(users_db.items())):
-            current_brands: list[str] = u_data.get("brands", all_brand_names)
+                with st.container(border=True):
+                    header_col, del_col = st.columns([4, 1], vertical_alignment="center")
+                    with header_col:
+                        st.markdown(f"**📧 {u_email}**")
+                        st.caption(f"Yetkili Marka: {len(current_brands)} / {len(all_brand_names)}")
+                    with del_col:
+                        if st.button("🗑️ Sil", key=f"del_user_{idx}", use_container_width=True):
+                            delete_user_entry(u_email)
+                            st.rerun()
 
-            with st.container(border=True):
-                header_col, del_col = st.columns([4, 1], vertical_alignment="center")
-                with header_col:
-                    st.markdown(f"**📧 {u_email}**")
-                    st.caption(f"Yetkili Marka: {len(current_brands)} / {len(all_brand_names)}")
-                with del_col:
-                    if st.button("🗑️ Sil", key=f"del_user_{idx}", use_container_width=True):
-                        delete_user_entry(u_email)
-                        st.rerun()
+                    updated_brands: list[str] = st.multiselect(
+                        "Marka Yetkileri",
+                        options=all_brand_names,
+                        default=[b for b in current_brands if b in all_brand_names],
+                        key=f"edit_brands_{idx}",
+                        label_visibility="collapsed",
+                    )
 
-                updated_brands: list[str] = st.multiselect(
-                    "Marka Yetkileri",
-                    options=all_brand_names,
-                    default=[b for b in current_brands if b in all_brand_names],
-                    key=f"edit_brands_{idx}",
-                    label_visibility="collapsed",
-                )
+                    if set(updated_brands) != set(current_brands):
+                        if st.button("💾 Yetkileri Güncelle", key=f"save_brands_{idx}", type="primary"):
+                            save_user_entry(u_email, updated_brands)
+                            st.success(f"'{u_email}' yetkileri güncellendi.")
+                            st.rerun()
 
-                if set(updated_brands) != set(current_brands):
-                    if st.button("💾 Yetkileri Güncelle", key=f"save_brands_{idx}", type="primary"):
-                        save_user_entry(u_email, updated_brands)
-                        st.success(f"'{u_email}' yetkileri güncellendi.")
-                        st.rerun()
+    with tab_reports:
+        render_analytics_dashboard()
 
 
 def render_floating_assistant() -> None:
@@ -552,7 +686,7 @@ def render_sidebar() -> None:
 
 
 def render_brand_content(brand_name: str | None) -> None:
-    """Sağ ana alanda seçili markanın videolarını kartlar halinde gösterir."""
+    """Sağ ana alanda seçili markanın videolarını kartlar halinde gösterir ve izlemeleri loglar."""
     if not brand_name:
         st.info("Görüntülemek için sol menüden yetkili olduğunuz bir marka seçin.")
         return
@@ -603,6 +737,13 @@ def render_brand_content(brand_name: str | None) -> None:
                     type="primary",
                     use_container_width=True,
                 ):
+                    # Raporlama için video izleme olayını kaydet
+                    log_event(
+                        email=st.session_state["user_name"],
+                        event_type="video_view",
+                        brand=brand_name,
+                        video_title=title,
+                    )
                     st.session_state["selected_video_path"] = str(video_path)
                     st.rerun()
 
