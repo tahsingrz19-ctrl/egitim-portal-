@@ -16,5 +16,14 @@
       "Koç Finans",
       "Koç Stellantis"
     ]
+  },
+  "ahmet.gokkus@globalbilgi.com.tr": {
+    "role": "user",
+    "brands": [
+      "Ford",
+      "Tiktak",
+      "Tümosan",
+      "Koç Finans"
+    ]
   }
 }
