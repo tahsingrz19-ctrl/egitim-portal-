@@ -1,3 +1,4 @@
+import base64
 import json
 import secrets
 import smtplib
@@ -9,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import requests
 import streamlit as st
 from google import genai
 from google.genai import errors, types
@@ -83,6 +85,58 @@ def save_json(path: Path, data: Any) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _sync_users_to_github(
+    users_db: dict[str, dict[str, Any]],
+    commit_msg: str,
+) -> tuple[bool, str]:
+    """users.json içeriğini GitHub REST API üzerinden kalıcı olarak depoya commit eder."""
+    token: str = st.secrets.get("GITHUB_TOKEN", "")
+    owner: str = st.secrets.get("GITHUB_OWNER", "tahsingrz19-ctrl")
+    repo: str = st.secrets.get("GITHUB_REPO", "egitim-portal-")
+    branch: str = st.secrets.get("GITHUB_BRANCH", "main")
+
+    if not token:
+        return (
+            False,
+            "Streamlit Secrets içinde GITHUB_TOKEN tanımlı değil (yalnızca geçici kaydedildi).",
+        )
+
+    url: str = f"https://api.github.com/repos/{owner}/{repo}/contents/users.json"
+    headers: dict[str, str] = {
+        "Authorization": f"token {token}",
+        "Accept": "application/vnd.github+json",
+    }
+
+    # Mevcut dosyanın SHA değerini al (güncelleme için zorunlu)
+    sha: str | None = None
+    try:
+        get_resp = requests.get(url, headers=headers, params={"ref": branch}, timeout=20)
+        if get_resp.status_code == 200:
+            sha = get_resp.json().get("sha")
+    except requests.RequestException as exc:
+        return False, f"GitHub bağlantı hatası: {exc}"
+
+    encoded_content: str = base64.b64encode(
+        json.dumps(users_db, ensure_ascii=False, indent=2).encode("utf-8")
+    ).decode("utf-8")
+
+    payload: dict[str, Any] = {
+        "message": commit_msg,
+        "content": encoded_content,
+        "branch": branch,
+    }
+    if sha:
+        payload["sha"] = sha
+
+    try:
+        put_resp = requests.put(url, headers=headers, json=payload, timeout=20)
+        if put_resp.status_code in {200, 201}:
+            return True, "Yetki kalıcı olarak GitHub'a kaydedildi."
+        return False, f"GitHub kayıt hatası ({put_resp.status_code}): {put_resp.text}"
+    except requests.RequestException as exc:
+        return False, f"GitHub kayıt isteği başarısız: {exc}"
+
+
 def log_event(
     email: str,
     event_type: str,
@@ -123,7 +177,10 @@ def normalize_users_dict(raw_data: Any) -> dict[str, dict[str, Any]]:
             if isinstance(value, dict):
                 brands: list[str] = value.get("brands", all_brands)
                 role: str = str(value.get("role", "user"))
-                normalized[clean_key] = {"role": role, "brands": [b for b in brands if b in BRANDS]}
+                normalized[clean_key] = {
+                    "role": role,
+                    "brands": [b for b in brands if b in BRANDS],
+                }
             else:
                 normalized[clean_key] = {"role": "user", "brands": all_brands}
     return normalized
@@ -134,23 +191,32 @@ def load_users_db() -> dict[str, dict[str, Any]]:
     return normalize_users_dict(load_json(USERS_FILE, {}))
 
 
-def save_user_entry(email: str, brands: list[str], role: str = "user") -> None:
-    """Kullanıcı e-postasını ekler veya mevcut marka yetkilerini günceller."""
+def save_user_entry(
+    email: str,
+    brands: list[str],
+    role: str = "user",
+) -> tuple[bool, str]:
+    """Kullanıcıyı hem yerel users.json'a hem de GitHub'a kalıcı olarak kaydeder."""
     db: dict[str, dict[str, Any]] = load_users_db()
     clean_email: str = email.strip().lower()
     if not clean_email:
-        return
+        return False, "Geçersiz e-posta adresi."
+
     db[clean_email] = {"role": role, "brands": brands}
     save_json(USERS_FILE, db)
+    return _sync_users_to_github(db, f"Yetki güncellendi: {clean_email}")
 
 
-def delete_user_entry(email: str) -> None:
-    """Belirtilen kullanıcıyı veritabanından siler."""
+def delete_user_entry(email: str) -> tuple[bool, str]:
+    """Kullanıcıyı hem yerel users.json'dan hem de GitHub'dan kalıcı olarak siler."""
     db: dict[str, dict[str, Any]] = load_users_db()
     clean_email: str = email.strip().lower()
-    if clean_email in db:
-        db.pop(clean_email)
-        save_json(USERS_FILE, db)
+    if clean_email not in db:
+        return False, "Kullanıcı bulunamadı."
+
+    db.pop(clean_email)
+    save_json(USERS_FILE, db)
+    return _sync_users_to_github(db, f"Yetki silindi: {clean_email}")
 
 
 def get_allowed_brands(user_key: str) -> list[str]:
@@ -333,7 +399,6 @@ def login_user(email: str) -> None:
     sessions[token] = email
     save_json(SESSIONS_FILE, sessions)
 
-    # Raporlama için giriş kaydını ekle
     log_event(email=email, event_type="login")
 
     allowed: list[str] = get_allowed_brands(email)
@@ -378,7 +443,6 @@ def render_analytics_dashboard() -> None:
 
     st.divider()
 
-    # Filtreler
     f1, f2 = st.columns(2)
     all_emails: list[str] = ["Tümü"] + sorted(df["email"].unique().tolist())
     selected_email: str = f1.selectbox("Kullanıcı Filtresi", all_emails, key="rep_email")
@@ -398,7 +462,6 @@ def render_analytics_dashboard() -> None:
                 | (filtered_df["event_type"] == "login")
             ]
 
-    # 1. Kullanıcı Giriş Özeti
     st.markdown("#### 👤 Kullanıcı Giriş Özeti")
     f_logins: pd.DataFrame = filtered_df[filtered_df["event_type"] == "login"]
     if not f_logins.empty:
@@ -421,7 +484,6 @@ def render_analytics_dashboard() -> None:
     else:
         st.caption("Seçili filtreye ait giriş kaydı yok.")
 
-    # 2. Kullanıcı x Video İzlenme Özeti
     st.markdown("#### 🎬 Video İzlenme Detayı (Kullanıcı Bazlı)")
     f_views: pd.DataFrame = filtered_df[filtered_df["event_type"] == "video_view"]
     if not f_views.empty:
@@ -444,13 +506,11 @@ def render_analytics_dashboard() -> None:
         )
         st.dataframe(view_summary, use_container_width=True, hide_index=True)
 
-        # 3. En Çok İzlenen Videolar Grafiği
         st.markdown("#### 📈 En Çok İzlenen Videolar")
         st.bar_chart(f_views["video_title"].value_counts().head(10))
     else:
         st.caption("Seçili filtreye ait video izleme kaydı yok.")
 
-    # 4. Excel ile uyumlu UTF-8 BOM CSV Dışa Aktarma
     csv_bytes: bytes = filtered_df.to_csv(index=False).encode("utf-8-sig")
     st.download_button(
         label="📥 Detaylı Raporu İndir (CSV / Excel)",
@@ -464,7 +524,7 @@ def render_analytics_dashboard() -> None:
 
 # --- Arayüz Bileşenleri ---
 def render_admin_panel() -> None:
-    """Kullanıcı ekleme, yetkilendirme ve raporlama sekmelerini görsel kartlarla sunar."""
+    """Kullanıcı ekleme, kalıcı GitHub yetkilendirme ve raporlama sekmelerini sunar."""
     users_db: dict[str, dict[str, Any]] = load_users_db()
     all_brand_names: list[str] = list(BRANDS.keys())
 
@@ -497,10 +557,15 @@ def render_admin_panel() -> None:
                 elif not selected_brands:
                     st.warning("Lütfen en az bir marka seçin.")
                 elif new_email in users_db:
-                    st.error(f"'{new_email}' zaten kayıtlı. Yetkisini yan sekmeden güncelleyebilirsiniz.")
+                    st.error(
+                        f"'{new_email}' zaten kayıtlı. Yetkisini yan sekmeden güncelleyebilirsiniz."
+                    )
                 else:
-                    save_user_entry(new_email, selected_brands)
-                    st.success(f"'{new_email}' eklendi ({len(selected_brands)} marka).")
+                    ok, status_msg = save_user_entry(new_email, selected_brands)
+                    if ok:
+                        st.success(f"'{new_email}' eklendi. {status_msg}")
+                    else:
+                        st.warning(status_msg)
                     st.rerun()
 
     with tab_manage:
@@ -514,10 +579,14 @@ def render_admin_panel() -> None:
                     header_col, del_col = st.columns([4, 1], vertical_alignment="center")
                     with header_col:
                         st.markdown(f"**📧 {u_email}**")
-                        st.caption(f"Yetkili Marka: {len(current_brands)} / {len(all_brand_names)}")
+                        st.caption(
+                            f"Yetkili Marka: {len(current_brands)} / {len(all_brand_names)}"
+                        )
                     with del_col:
                         if st.button("🗑️ Sil", key=f"del_user_{idx}", use_container_width=True):
-                            delete_user_entry(u_email)
+                            ok, status_msg = delete_user_entry(u_email)
+                            if not ok:
+                                st.warning(status_msg)
                             st.rerun()
 
                     updated_brands: list[str] = st.multiselect(
@@ -529,9 +598,16 @@ def render_admin_panel() -> None:
                     )
 
                     if set(updated_brands) != set(current_brands):
-                        if st.button("💾 Yetkileri Güncelle", key=f"save_brands_{idx}", type="primary"):
-                            save_user_entry(u_email, updated_brands)
-                            st.success(f"'{u_email}' yetkileri güncellendi.")
+                        if st.button(
+                            "💾 Yetkileri Güncelle",
+                            key=f"save_brands_{idx}",
+                            type="primary",
+                        ):
+                            ok, status_msg = save_user_entry(u_email, updated_brands)
+                            if ok:
+                                st.success(f"'{u_email}' yetkileri güncellendi. {status_msg}")
+                            else:
+                                st.warning(status_msg)
                             st.rerun()
 
     with tab_reports:
@@ -737,7 +813,6 @@ def render_brand_content(brand_name: str | None) -> None:
                     type="primary",
                     use_container_width=True,
                 ):
-                    # Raporlama için video izleme olayını kaydet
                     log_event(
                         email=st.session_state["user_name"],
                         event_type="video_view",
