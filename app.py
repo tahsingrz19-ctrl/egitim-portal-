@@ -1,5 +1,9 @@
 import json
+import secrets
+import smtplib
+import time
 import uuid
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +26,8 @@ SESSIONS_FILE: Path = BASE_DIR / "sessions.json"
 LOGOS_DIR: Path = BASE_DIR / "logolar"
 VIDEOS_DIR: Path = BASE_DIR / "videolar"
 KB_DIR: Path = BASE_DIR / "bilgi_bankasi"
+
+OTP_EXPIRE_SECONDS: int = 300  # Doğrulama kodu 5 dakika geçerli
 
 BRANDS: dict[str, dict[str, str]] = {
     "Ford": {
@@ -74,20 +80,20 @@ def normalize_users_dict(raw_data: Any) -> dict[str, dict[str, Any]]:
 
     if isinstance(raw_data, list):
         for item in raw_data:
-            name: str = str(item).strip()
-            if name:
-                normalized[name] = {"role": "user", "brands": all_brands}
+            key: str = str(item).strip().lower()
+            if key:
+                normalized[key] = {"role": "user", "brands": all_brands}
     elif isinstance(raw_data, dict):
         for key, value in raw_data.items():
-            name = str(key).strip()
-            if not name:
+            clean_key: str = str(key).strip().lower()
+            if not clean_key:
                 continue
             if isinstance(value, dict):
                 brands: list[str] = value.get("brands", all_brands)
                 role: str = str(value.get("role", "user"))
-                normalized[name] = {"role": role, "brands": [b for b in brands if b in BRANDS]}
+                normalized[clean_key] = {"role": role, "brands": [b for b in brands if b in BRANDS]}
             else:
-                normalized[name] = {"role": "user", "brands": all_brands}
+                normalized[clean_key] = {"role": "user", "brands": all_brands}
     return normalized
 
 
@@ -96,29 +102,30 @@ def load_users_db() -> dict[str, dict[str, Any]]:
     return normalize_users_dict(load_json(USERS_FILE, {}))
 
 
-def save_user_entry(name: str, brands: list[str], role: str = "user") -> None:
-    """Kullanıcıyı ekler veya mevcut marka yetkilerini günceller."""
+def save_user_entry(email: str, brands: list[str], role: str = "user") -> None:
+    """Kullanıcı e-postasını ekler veya mevcut marka yetkilerini günceller."""
     db: dict[str, dict[str, Any]] = load_users_db()
-    clean_name: str = name.strip()
-    if not clean_name:
+    clean_email: str = email.strip().lower()
+    if not clean_email:
         return
-    db[clean_name] = {"role": role, "brands": brands}
+    db[clean_email] = {"role": role, "brands": brands}
     save_json(USERS_FILE, db)
 
 
-def delete_user_entry(name: str) -> None:
+def delete_user_entry(email: str) -> None:
     """Belirtilen kullanıcıyı veritabanından siler."""
     db: dict[str, dict[str, Any]] = load_users_db()
-    if name in db:
-        db.pop(name)
+    clean_email: str = email.strip().lower()
+    if clean_email in db:
+        db.pop(clean_email)
         save_json(USERS_FILE, db)
 
 
-def get_allowed_brands(user_name: str) -> list[str]:
+def get_allowed_brands(user_key: str) -> list[str]:
     """Kullanıcının erişim yetkisi olan markaları döndürür."""
     db: dict[str, dict[str, Any]] = load_users_db()
     matched_key: str | None = next(
-        (k for k in db if k.lower() == user_name.lower()),
+        (k for k in db if k.lower() == user_key.lower()),
         None,
     )
     if matched_key is None:
@@ -127,15 +134,55 @@ def get_allowed_brands(user_name: str) -> list[str]:
 
 
 def extract_display_name(raw_user: Any) -> str:
-    """Oturum verisi dict veya str olsa da temiz kullanıcı adını döndürür."""
+    """Oturum verisi dict veya str olsa da temiz kullanıcı bilgisini döndürür."""
     if isinstance(raw_user, dict):
-        return str(raw_user.get("user_key") or raw_user.get("name") or "Kullanıcı").title()
-    return str(raw_user).title()
+        return str(raw_user.get("user_key") or raw_user.get("name") or "Kullanıcı")
+    return str(raw_user)
 
 
 def format_video_title(file_name: str) -> str:
     """Dosya adını temiz ve okunabilir bir başlığa dönüştürür."""
     return Path(file_name).stem.replace("_", " ").replace("  ", " ").strip()
+
+
+def generate_otp() -> str:
+    """Kriptografik olarak güvenli 6 haneli doğrulama kodu üretir."""
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def send_gmail_otp(to_email: str, code: str) -> tuple[bool, str]:
+    """Gmail SMTP_SSL (port 465) üzerinden 6 haneli doğrulama kodu gönderir."""
+    smtp_host: str = st.secrets.get("SMTP_HOST", "smtp.gmail.com")
+    smtp_port: int = int(st.secrets.get("SMTP_PORT", 465))
+    smtp_user: str = st.secrets.get("SMTP_USER", "")
+    # Uygulama şifresindeki olası boşlukları temizler
+    smtp_pass: str = str(st.secrets.get("SMTP_PASSWORD", "")).replace(" ", "")
+
+    if not smtp_user or not smtp_pass:
+        return False, "Streamlit Secrets içinde SMTP_USER veya SMTP_PASSWORD tanımlı değil."
+
+    msg = EmailMessage()
+    msg["Subject"] = "Operasyon Eğitim Portalı - Giriş Doğrulama Kodunuz"
+    msg["From"] = smtp_user
+    msg["To"] = to_email
+    msg.set_content(
+        f"Merhaba,\n\n"
+        f"Operasyon Eğitim Portalı giriş doğrulama kodunuz: {code}\n\n"
+        f"Bu kod 5 dakika süreyle geçerlidir. Eğer bu işlemi siz başlatmadıysanız bu e-postayı dikkate almayın."
+    )
+
+    try:
+        with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=20) as server:
+            server.login(smtp_user, smtp_pass)
+            server.send_message(msg)
+        return True, "Doğrulama kodu e-posta adresinize gönderildi."
+    except smtplib.SMTPAuthenticationError:
+        return (
+            False,
+            "Gmail kimlik doğrulaması başarısız. Normal şifre yerine Google Uygulama Şifresi kullandığınızdan emin olun.",
+        )
+    except Exception as exc:
+        return False, f"E-posta gönderilemedi: {exc}"
 
 
 def load_knowledge_base() -> str:
@@ -193,6 +240,7 @@ def init_session() -> None:
         "user_name": "",
         "selected_brand": next(iter(BRANDS)),
         "selected_video_path": None,
+        "pending_otp": None,
         "chat_history": [],
     }
     for key, value in defaults.items():
@@ -208,16 +256,16 @@ def init_session() -> None:
                 st.session_state["user_name"] = extract_display_name(sessions[token])
 
 
-def login_user(name: str) -> None:
+def login_user(email: str) -> None:
     """Kullanıcıyı doğrular ve kalıcı oturum anahtarı oluşturur."""
     token: str = str(uuid.uuid4())
     sessions: dict[str, Any] = load_json(SESSIONS_FILE, {})
-    sessions[token] = name
+    sessions[token] = email
     save_json(SESSIONS_FILE, sessions)
 
-    allowed: list[str] = get_allowed_brands(name)
+    allowed: list[str] = get_allowed_brands(email)
     st.session_state["authenticated"] = True
-    st.session_state["user_name"] = extract_display_name(name)
+    st.session_state["user_name"] = extract_display_name(email)
     st.session_state["selected_brand"] = allowed[0] if allowed else None
     st.session_state["selected_video_path"] = None
     st.query_params["session"] = token
@@ -234,29 +282,28 @@ def logout_user() -> None:
     st.session_state["authenticated"] = False
     st.session_state["user_name"] = ""
     st.session_state["selected_video_path"] = None
+    st.session_state["pending_otp"] = None
 
 
 # --- Arayüz Bileşenleri ---
 def render_admin_panel() -> None:
-    """Kullanıcı ekleme, marka yetkilendirme ve silme işlemlerini görsel kartlarla sunar."""
+    """Kullanıcı e-postası ekleme, marka yetkilendirme ve silme işlemlerini görsel kartlarla sunar."""
     users_db: dict[str, dict[str, Any]] = load_users_db()
     all_brand_names: list[str] = list(BRANDS.keys())
 
-    # Üst Özet Kartları
     stat1, stat2 = st.columns(2)
-    stat1.metric("Toplam Kullanıcı", len(users_db))
-    stat2.metric("Aktif Marka Sayısı", len(all_brand_names))
+    stat1.metric("Yetkili E-posta", len(users_db))
+    stat2.metric("Aktif Marka", len(all_brand_names))
 
-    tab_add, tab_manage = st.tabs(["➕ Yeni Kullanıcı Ekle", "📋 Kayıtlı Kullanıcılar & Yetkiler"])
+    tab_add, tab_manage = st.tabs(["➕ Yeni E-posta Ekle", "📋 Kayıtlı Kullanıcılar & Yetkiler"])
 
-    # Sekme 1: Yeni Kullanıcı Ekleme ve Marka Seçimi
     with tab_add:
         with st.container(border=True):
-            new_name: str = st.text_input(
-                "Ad Soyad",
-                placeholder="Örn: Ozan Telli",
-                key="admin_new_user_name",
-            ).strip()
+            new_email: str = st.text_input(
+                "E-posta Adresi",
+                placeholder="ornek@gmail.com",
+                key="admin_new_user_email",
+            ).strip().lower()
 
             selected_brands: list[str] = st.multiselect(
                 "Erişebileceği Markalar",
@@ -266,34 +313,33 @@ def render_admin_panel() -> None:
             )
 
             if st.button("Kullanıcıyı Kaydet", type="primary", use_container_width=True):
-                if not new_name:
-                    st.warning("Lütfen geçerli bir Ad Soyad girin.")
+                if not new_email or "@" not in new_email:
+                    st.warning("Lütfen geçerli bir e-posta adresi girin.")
                 elif not selected_brands:
                     st.warning("Lütfen en az bir marka seçin.")
-                elif new_name.lower() in {k.lower() for k in users_db}:
-                    st.error(f"'{new_name}' zaten kayıtlı. Yetkisini yan sekmeden güncelleyebilirsiniz.")
+                elif new_email in users_db:
+                    st.error(f"'{new_email}' zaten kayıtlı. Yetkisini yan sekmeden güncelleyebilirsiniz.")
                 else:
-                    save_user_entry(new_name, selected_brands)
-                    st.success(f"'{new_name}' başarıyla eklendi ({len(selected_brands)} marka).")
+                    save_user_entry(new_email, selected_brands)
+                    st.success(f"'{new_email}' eklendi ({len(selected_brands)} marka).")
                     st.rerun()
 
-    # Sekme 2: Kayıtlı Kullanıcı Kartları, Yetki Güncelleme ve Silme
     with tab_manage:
         if not users_db:
-            st.info("Henüz kayıtlı kullanıcı bulunmuyor.")
+            st.info("Henüz kayıtlı e-posta bulunmuyor.")
             return
 
-        for idx, (u_name, u_data) in enumerate(sorted(users_db.items())):
+        for idx, (u_email, u_data) in enumerate(sorted(users_db.items())):
             current_brands: list[str] = u_data.get("brands", all_brand_names)
 
             with st.container(border=True):
                 header_col, del_col = st.columns([4, 1], vertical_alignment="center")
                 with header_col:
-                    st.markdown(f"**👤 {u_name.title()}**")
+                    st.markdown(f"**📧 {u_email}**")
                     st.caption(f"Yetkili Marka: {len(current_brands)} / {len(all_brand_names)}")
                 with del_col:
                     if st.button("🗑️ Sil", key=f"del_user_{idx}", use_container_width=True):
-                        delete_user_entry(u_name)
+                        delete_user_entry(u_email)
                         st.rerun()
 
                 updated_brands: list[str] = st.multiselect(
@@ -306,8 +352,8 @@ def render_admin_panel() -> None:
 
                 if set(updated_brands) != set(current_brands):
                     if st.button("💾 Yetkileri Güncelle", key=f"save_brands_{idx}", type="primary"):
-                        save_user_entry(u_name, updated_brands)
-                        st.success(f"'{u_name.title()}' yetkileri güncellendi.")
+                        save_user_entry(u_email, updated_brands)
+                        st.success(f"'{u_email}' yetkileri güncellendi.")
                         st.rerun()
 
 
@@ -354,24 +400,57 @@ def render_floating_assistant() -> None:
 
 
 def render_login_screen() -> None:
-    """İsim tabanlı giriş ekranını ve görsel yönetici panelini gösterir."""
+    """Gmail + 6 haneli OTP doğrulama akışını ve yönetici panelini gösterir."""
     _, center, _ = st.columns([1, 2.2, 1])
     with center:
         st.title("🎓 Operasyon Eğitim Portalı")
-        st.write("Devam etmek için kayıtlı adınızı ve soyadınızı girin.")
+        st.write("Devam etmek için yetkili e-posta adresinizle doğrulama yapın.")
 
-        user_input: str = st.text_input("Ad Soyad").strip()
-        if st.button("Giriş Yap", type="primary", use_container_width=True):
-            users_db: dict[str, dict[str, Any]] = load_users_db()
-            matched: str | None = next(
-                (u for u in users_db if u.lower() == user_input.lower()),
-                None,
-            )
-            if matched:
-                login_user(matched)
-                st.rerun()
-            else:
-                st.error("Kullanıcı bulunamadı. Lütfen yöneticinizle iletişime geçin.")
+        if st.session_state["pending_otp"] is None:
+            email_input: str = st.text_input(
+                "E-posta Adresi",
+                placeholder="ad.soyad@gmail.com",
+            ).strip().lower()
+
+            if st.button("Doğrulama Kodu Gönder", type="primary", use_container_width=True):
+                users_db: dict[str, dict[str, Any]] = load_users_db()
+                if email_input not in users_db:
+                    st.error("Bu e-posta adresi yetkili listesinde bulunamadı.")
+                else:
+                    code: str = generate_otp()
+                    ok, msg = send_gmail_otp(email_input, code)
+                    if ok:
+                        st.session_state["pending_otp"] = {
+                            "email": email_input,
+                            "code": code,
+                            "expires_at": time.time() + OTP_EXPIRE_SECONDS,
+                        }
+                        st.success(msg)
+                        st.rerun()
+                    else:
+                        st.error(msg)
+        else:
+            pending: dict[str, Any] = st.session_state["pending_otp"]
+            st.info(f"**{pending['email']}** adresine gönderilen 6 haneli kodu girin.")
+            code_input: str = st.text_input("Doğrulama Kodu", max_chars=6).strip()
+
+            col_ok, col_back = st.columns(2)
+            with col_ok:
+                if st.button("Doğrula ve Giriş Yap", type="primary", use_container_width=True):
+                    if time.time() > pending["expires_at"]:
+                        st.session_state["pending_otp"] = None
+                        st.error("Kodun süresi doldu. Lütfen tekrar kod isteyin.")
+                    elif secrets.compare_digest(code_input, pending["code"]):
+                        verified_email: str = pending["email"]
+                        st.session_state["pending_otp"] = None
+                        login_user(verified_email)
+                        st.rerun()
+                    else:
+                        st.error("Hatalı doğrulama kodu.")
+            with col_back:
+                if st.button("Farklı E-posta Gir", use_container_width=True):
+                    st.session_state["pending_otp"] = None
+                    st.rerun()
 
         with st.expander("⚙️ Yönetici Paneli"):
             admin_pass: str = st.text_input("Yönetici Şifresi", type="password")
@@ -390,7 +469,7 @@ def render_sidebar() -> None:
 
     with st.sidebar:
         st.markdown("### 🎓 Operasyon Eğitimleri")
-        st.caption(f"👤 {extract_display_name(st.session_state['user_name'])}")
+        st.caption(f"📧 {extract_display_name(st.session_state['user_name'])}")
         st.divider()
         st.markdown("**Marka Kategorileri**")
 
