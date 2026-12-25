@@ -75,6 +75,16 @@ BRANDS: dict[str, BrandConfig] = {
         badge_text="Finans",
         description="Koç Finans kredi süreçleri, mevzuat ve müşteri bilgilendirme eğitim videoları.",
     ),
+    "koc_stellantis": BrandConfig(
+        key="koc_stellantis",
+        display_name="Koç Stellantis",
+        folder_name="Koç Stellantis",
+        logo_stem="koc_stellantis",
+        primary_color="#24388D",
+        secondary_color="#EEF2FF",
+        badge_text="Otomotiv",
+        description="Koç Stellantis operasyon süreçleri, marka standartları ve müşteri hizmetleri eğitim videoları.",
+    ),
 }
 
 PUBLIC_SUPPORT_BRAND = BrandConfig(
