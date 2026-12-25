@@ -1,17 +1,21 @@
 {
   "tahsin gürbüz": {
-    "display_name": "Tahsin Gürbüz",
-    "brands": [
-      "ford",
-      "tiktak",
-      "tumosan",
-      "koc_finans"
-    ]
+    "role": "user",
+    "brands": []
   },
   "ahmet gökkuş": {
-    "display_name": "Ahmet Gökkuş",
+    "role": "user",
+    "brands": []
+  },
+  "tahsin.gurbuz@globalbilgi.com.tr": {
+    "role": "user",
     "brands": [
-      "ford"
+      "Ford",
+      "Tiktak",
+      "Tümosan",
+      "Koç Finans",
+      "Koç Stellantis",
+      "Destekleyici Eğitimler"
     ]
   }
 }
