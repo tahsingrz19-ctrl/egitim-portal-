@@ -338,37 +338,59 @@ def get_ai_client() -> genai.Client | None:
 
 
 def render_ai_assistant(brand_name: str, brand_context: str = "") -> None:
-    """Ekranın sağ alt köşesinde açılır ikon (popover) olarak çalışan eğitim asistanı."""
-    # st.popover kapsayıcısını ekranın sağ alt köşesine sabitler
+    """Sağ alt köşede küçük yuvarlak destek ikonu ve 380px sabit açılır sohbet paneli."""
     st.markdown(
         """
         <style>
+        /* Ana popover kapsayıcısını tam genişlikten kurtarıp sağ alta sabitle */
         div[data-testid="stPopover"] {
-            position: fixed;
-            bottom: 24px;
-            right: 24px;
-            z-index: 9999;
+            position: fixed !important;
+            bottom: 58px !important;
+            right: 24px !important;
+            width: auto !important;
+            max-width: fit-content !important;
+            z-index: 99999 !important;
         }
+        /* Küçük yuvarlak destek simgesi */
         div[data-testid="stPopover"] > button {
-            border-radius: 999px;
-            padding: 12px 20px;
-            background: linear-gradient(135deg, #2563eb 0%, #7c3aed 100%);
-            color: #ffffff;
-            border: none;
-            box-shadow: 0 8px 24px rgba(37, 99, 235, 0.45);
-            font-weight: 700;
+            width: 56px !important;
+            height: 56px !important;
+            min-width: 56px !important;
+            padding: 0 !important;
+            border-radius: 50% !important;
+            background: linear-gradient(135deg, #2563eb 0%, #7c3aed 100%) !important;
+            color: #ffffff !important;
+            border: 2px solid rgba(255, 255, 255, 0.25) !important;
+            box-shadow: 0 8px 24px rgba(37, 99, 235, 0.5) !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            font-size: 1.4rem !important;
+            transition: transform 0.15s ease, box-shadow 0.15s ease;
         }
         div[data-testid="stPopover"] > button:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 10px 28px rgba(37, 99, 235, 0.6);
+            transform: scale(1.06);
+            box-shadow: 0 12px 28px rgba(37, 99, 235, 0.65) !important;
+        }
+        /* Açılan sağ alt sohbet penceresi boyutu */
+        div[data-testid="stPopoverBody"] {
+            width: 380px !important;
+            max-width: 90vw !important;
+            border-radius: 16px !important;
+            padding: 16px !important;
+            box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45) !important;
+        }
+        /* Varsayılan ok ikonunu gizle, sadece destek simgesi görünsün */
+        div[data-testid="stPopover"] > button svg {
+            display: none !important;
         }
         </style>
         """,
         unsafe_allow_html=True,
     )
 
-    with st.popover("🤖", help=f"{brand_name} Eğitim Asistanını Aç"):
-        st.markdown(f"### 🤖 {brand_name} Eğitim Asistanı")
+    with st.popover("🎧", help=f"{brand_name} Canlı Eğitim Asistanı"):
+        st.markdown(f"#### 🎧 {brand_name} Eğitim Asistanı")
         st.caption("Süreçler ve eğitim içerikleri hakkında soru sorabilirsiniz.")
 
         client: genai.Client | None = get_ai_client()
@@ -383,14 +405,12 @@ def render_ai_assistant(brand_name: str, brand_context: str = "") -> None:
         if history_key not in st.session_state:
             st.session_state[history_key] = []
 
-        # Sohbet geçmişini kaydırılabilir sabit yükseklikli kutuda göster
-        chat_box = st.container(height=280)
+        chat_box = st.container(height=270)
         with chat_box:
             for msg in st.session_state[history_key]:
                 with st.chat_message(msg["role"]):
                     st.markdown(msg["content"])
 
-        # Popover içinde st.chat_input yerine form + text_input daha kararlı çalışır
         with st.form(key=f"ai_form_{brand_name}", clear_on_submit=True):
             user_prompt: str = st.text_input(
                 "Sorunuz",
@@ -713,7 +733,7 @@ def render_brand_folder(brand: BrandConfig) -> None:
         st.subheader(format_video_title(selected_video))
         st.video(str(selected_video))
 
-    # Sağ alt köşede yüzen yapay zeka eğitim asistanı ikonunu oluştur
+    # Sağ alt köşede küçük yuvarlak destek ikonu ile asistanı çalıştır
     video_titles: str = ", ".join(format_video_title(v) for v in videos) or "Henüz video yok"
     context_text: str = (
         f"Marka: {brand.display_name}\n"
