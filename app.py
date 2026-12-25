@@ -32,6 +32,7 @@ LOGOS_DIR: Path = BASE_DIR / "logolar"
 VIDEOS_DIR: Path = BASE_DIR / "videolar"
 KB_DIR: Path = BASE_DIR / "bilgi_bankasi"
 
+ALLOWED_LOGO_EXTS: set[str] = {".png", ".jpg", ".jpeg", ".webp", ".svg"}
 OTP_EXPIRE_SECONDS: int = 300  # Doğrulama kodu 5 dakika geçerli
 
 # Kota (429) veya bulunamama (404) hatasında sırayla denenecek modeller
@@ -85,15 +86,46 @@ def save_json(path: Path, data: Any) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def find_brand_logo(brand_name: str, expected_filename: str) -> Path | None:
+    """logolar/ klasöründe uzantı ve büyük/küçük harf fark etmeksizin markanın logosunu bulur."""
+    if not LOGOS_DIR.exists():
+        return None
+
+    direct_path: Path = LOGOS_DIR / expected_filename
+    if direct_path.exists():
+        return direct_path
+
+    target_stem: str = Path(expected_filename).stem.lower()
+    alt_stem: str = (
+        brand_name.lower()
+        .replace(" ", "_")
+        .replace("ç", "c")
+        .replace("ü", "u")
+        .replace("ş", "s")
+        .replace("ğ", "g")
+        .replace("ı", "i")
+        .replace("ö", "o")
+    )
+
+    for file_path in LOGOS_DIR.iterdir():
+        if not file_path.is_file() or file_path.suffix.lower() not in ALLOWED_LOGO_EXTS:
+            continue
+        stem_lower: str = file_path.stem.lower()
+        if stem_lower in {target_stem, alt_stem} or target_stem in stem_lower:
+            return file_path
+
+    return None
+
+
 def _sync_users_to_github(
     users_db: dict[str, dict[str, Any]],
     commit_msg: str,
 ) -> tuple[bool, str]:
     """users.json içeriğini GitHub REST API üzerinden kalıcı olarak depoya commit eder."""
-    token: str = st.secrets.get("GITHUB_TOKEN", "")
-    owner: str = st.secrets.get("GITHUB_OWNER", "tahsingrz19-ctrl")
-    repo: str = st.secrets.get("GITHUB_REPO", "egitim-portal-")
-    branch: str = st.secrets.get("GITHUB_BRANCH", "main")
+    token: str = st.secrets.get("GITHUB_TOKEN", "").strip()
+    owner: str = st.secrets.get("GITHUB_OWNER", "tahsingrz19-ctrl").strip()
+    repo: str = st.secrets.get("GITHUB_REPO", "egitim-portal-").strip()
+    branch: str = st.secrets.get("GITHUB_BRANCH", "main").strip()
 
     if not token:
         return (
@@ -107,7 +139,6 @@ def _sync_users_to_github(
         "Accept": "application/vnd.github+json",
     }
 
-    # Mevcut dosyanın SHA değerini al (güncelleme için zorunlu)
     sha: str | None = None
     try:
         get_resp = requests.get(url, headers=headers, params={"ref": branch}, timeout=20)
@@ -322,7 +353,6 @@ def ask_gemini_assistant(user_question: str, kb_content: str = "") -> str:
 
     client = genai.Client(api_key=api_key)
 
-    # 1. Aşama: Düşük kotalı aramasız modellerle sırayla dene
     for model_name in FALLBACK_MODELS:
         try:
             response = client.models.generate_content(
@@ -344,7 +374,6 @@ def ask_gemini_assistant(user_question: str, kb_content: str = "") -> str:
         except Exception:
             continue
 
-    # 2. Aşama: Google Search (canlı web araması) ile son deneme
     try:
         response = client.models.generate_content(
             model=FALLBACK_MODELS[0],
@@ -718,7 +747,7 @@ def render_login_screen() -> None:
 
 
 def render_sidebar() -> None:
-    """Sol yan menüde sadece kullanıcının yetkili olduğu markaları logo ve isimle listeler."""
+    """Sol yan menüde yetkili markaları büyük, net logolarla ve taşmayan butonlarla listeler."""
     allowed_brands: list[str] = get_allowed_brands(st.session_state["user_name"])
 
     if st.session_state["selected_brand"] not in allowed_brands:
@@ -733,15 +762,29 @@ def render_sidebar() -> None:
         if not allowed_brands:
             st.warning("Size atanmış bir marka bulunmuyor.")
 
+        # Logo kutularını hizalamak ve en-boy oranını korumak için CSS
+        st.markdown(
+            """
+            <style>
+            section[data-testid="stSidebar"] div[data-testid="stImage"] img {
+                object-fit: contain;
+                max-height: 44px;
+            }
+            </style>
+            """,
+            unsafe_allow_html=True,
+        )
+
         for brand_name in allowed_brands:
             info: dict[str, str] = BRANDS[brand_name]
             is_active: bool = st.session_state["selected_brand"] == brand_name
-            logo_path: Path = LOGOS_DIR / info["logo"]
+            logo_path: Path | None = find_brand_logo(brand_name, info["logo"])
 
-            logo_col, btn_col = st.columns([1, 3.6], vertical_alignment="center")
+            # [1.3, 2.7] oranı logoya net alan açarken isim butonunu daraltmaz
+            logo_col, btn_col = st.columns([1.3, 2.7], vertical_alignment="center")
             with logo_col:
-                if logo_path.exists():
-                    st.image(str(logo_path), width=32)
+                if logo_path is not None:
+                    st.image(str(logo_path), width=52)
                 else:
                     st.markdown("📁")
             with btn_col:
