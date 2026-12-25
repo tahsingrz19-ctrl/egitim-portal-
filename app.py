@@ -3,6 +3,8 @@ import hmac
 import json
 from pathlib import Path
 import secrets
+from google import genai
+from google.genai import types
 import streamlit as st
 
 BASE_DIR: Path = Path(__file__).resolve().parent
@@ -12,6 +14,8 @@ USERS_DB_PATH: Path = BASE_DIR / "users.json"
 SESSIONS_DB_PATH: Path = BASE_DIR / "sessions.json"
 
 ADMIN_PASSWORD: str = "admin123"
+AI_MODEL_NAME: str = "gemini-2.5-flash"
+
 TR_LOWER_MAP = str.maketrans(
     {"İ": "i", "I": "ı", "Ğ": "ğ", "Ü": "ü", "Ş": "ş", "Ö": "ö", "Ç": "ç"}
 )
@@ -325,6 +329,77 @@ def format_video_title(video_path: Path) -> str:
     return video_path.stem.replace("_", " ").replace("-", " ").strip().title()
 
 
+def get_ai_client() -> genai.Client | None:
+    """st.secrets üzerinden GEMINI_API_KEY okuyarak Gemini istemcisini başlatır."""
+    api_key: str | None = st.secrets.get("GEMINI_API_KEY")
+    if not api_key:
+        return None
+    return genai.Client(api_key=api_key)
+
+
+def render_ai_assistant(brand_name: str, brand_context: str = "") -> None:
+    """Temsilcinin eğitim içeriği hakkında soru sorabileceği sohbet asistanı."""
+    st.divider()
+    st.subheader(f"🤖 {brand_name} Eğitim Asistanı")
+    st.caption(
+        "Eğitim videoları, operasyon kuralları veya süreçler hakkında soru sorabilirsiniz."
+    )
+
+    client: genai.Client | None = get_ai_client()
+    if client is None:
+        st.info(
+            "Yapay zeka asistanını aktif etmek için Streamlit Cloud Secrets ayarlarına "
+            "`GEMINI_API_KEY` anahtarını ekleyin."
+        )
+        return
+
+    history_key: str = f"chat_history_{brand_name}"
+    if history_key not in st.session_state:
+        st.session_state[history_key] = []
+
+    for msg in st.session_state[history_key]:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+
+    user_prompt: str | None = st.chat_input(
+        f"{brand_name} hakkında bir soru sorun...",
+        key=f"chat_input_{brand_name}",
+    )
+    if not user_prompt:
+        return
+
+    st.session_state[history_key].append({"role": "user", "content": user_prompt})
+    with st.chat_message("user"):
+        st.markdown(user_prompt)
+
+    system_instruction: str = (
+        f"Sen {brand_name} operasyonu için görev yapan yardımcı bir eğitim asistanısın. "
+        "Yalnızca operasyon süreçleri, müşteri ilişkileri ve sağlanan eğitim bağlamı "
+        "doğrultusunda kısa, net ve Türkçe yanıt ver. Bilmediğin veya bağlamda yer almayan "
+        "özel şirket kuralları için tahminde bulunma, takım liderine yönlendir.\n"
+        f"Ek Bağlam:\n{brand_context}"
+    )
+
+    with st.chat_message("assistant"):
+        with st.spinner("Yanıt hazırlanıyor..."):
+            try:
+                response = client.models.generate_content(
+                    model=AI_MODEL_NAME,
+                    contents=user_prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        temperature=0.3,
+                    ),
+                )
+                reply_text: str = response.text or "Yanıt üretilemedi."
+                st.markdown(reply_text)
+                st.session_state[history_key].append(
+                    {"role": "assistant", "content": reply_text}
+                )
+            except Exception as exc:
+                st.error(f"Asistan hatası: {exc}")
+
+
 def render_public_support_banner() -> None:
     """Tüm kullanıcıların erişebileceği yüksek görünürlüklü destekleyici eğitim banner'ı."""
     support_videos: list[Path] = get_brand_videos(PUBLIC_SUPPORT_BRAND)
@@ -595,15 +670,23 @@ def render_brand_folder(brand: BrandConfig) -> None:
             f"`egitim_sitesi/videolar/{brand.folder_name}/` klasörüne `.mp4` dosyaları eklendiğinde "
             f"burada otomatik listelenecektir."
         )
-        return
+    else:
+        selected_video = st.selectbox(
+            "📺 İzlemek İstediğiniz Video",
+            options=videos,
+            format_func=format_video_title,
+        )
+        st.subheader(format_video_title(selected_video))
+        st.video(str(selected_video))
 
-    selected_video = st.selectbox(
-        "📺 İzlemek İstediğiniz Video",
-        options=videos,
-        format_func=format_video_title,
+    # Marka bağlamıyla yapay zeka asistanını video alanının altında çalıştır
+    video_titles: str = ", ".join(format_video_title(v) for v in videos) or "Henüz video yok"
+    context_text: str = (
+        f"Marka: {brand.display_name}\n"
+        f"Açıklama: {brand.description}\n"
+        f"Mevcut Eğitim Videoları: {video_titles}"
     )
-    st.subheader(format_video_title(selected_video))
-    st.video(str(selected_video))
+    render_ai_assistant(brand_name=brand.display_name, brand_context=context_text)
 
 
 def main() -> None:
