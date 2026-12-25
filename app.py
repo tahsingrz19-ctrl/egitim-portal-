@@ -186,7 +186,7 @@ def send_gmail_otp(to_email: str, code: str) -> tuple[bool, str]:
 
 
 def load_knowledge_base() -> str:
-    """bilgi_bankasi klasöründeki tüm metin dosyalarını birleştirir."""
+    """bilgi_bankasi klasöründeki tüm .txt ve .md dosyalarını birleştirir."""
     if not KB_DIR.exists():
         return ""
     texts: list[str] = []
@@ -201,30 +201,34 @@ def load_knowledge_base() -> str:
     return "\n\n".join(texts)
 
 
-def ask_gemini_assistant(user_question: str, kb_content: str) -> str:
-    """Sadece bilgi bankası dokümanlarına bağlı kalarak Gemini yanıtı üretir."""
+def ask_gemini_assistant(user_question: str, kb_content: str = "") -> str:
+    """Genel sorular için Google Search ile web'den güncel bilgi alır; varsa bilgi bankasını da kullanır."""
     api_key: str | None = st.secrets.get("GEMINI_API_KEY")
     if not api_key:
         return "GEMINI_API_KEY gizli anahtarı tanımlı değil."
-    if not kb_content:
-        return "Bilgi bankasında tanımlı doküman bulunamadı."
 
-    system_instruction: str = (
-        "Sen bir operasyon eğitim asistanısın. "
-        "Yalnızca aşağıda verilen BİLGİ BANKASI içeriğine dayanarak yanıt ver. "
-        "Dokümanlarda olmayan hiçbir bilgiyi tahmin etme veya uydurma. "
-        "Cevap dokümanda yoksa açıkça 'Bu bilgi eğitim dokümanlarında yer almıyor.' de.\n\n"
-        f"BİLGİ BANKASI:\n{kb_content}"
+    base_instruction: str = (
+        "Sen yardımcı, net ve Türkçe yanıt veren bir operasyon eğitim ve araştırma asistanısın. "
+        "Güncel veya genel konularda Google Arama aracını kullanarak doğrulanmış bilgi ver."
     )
+    if kb_content.strip():
+        system_instruction: str = (
+            f"{base_instruction}\n\n"
+            "Eğer soru kurum içi süreçlerle ilgiliyse öncelikle aşağıdaki BİLGİ BANKASI içeriğine dayan:\n"
+            f"{kb_content}"
+        )
+    else:
+        system_instruction = base_instruction
 
     try:
         client = genai.Client(api_key=api_key)
         response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
+            model="gemini-2.5-flash",
             contents=user_question,
             config=types.GenerateContentConfig(
                 system_instruction=system_instruction,
-                temperature=0.0,
+                tools=[types.Tool(google_search=types.GoogleSearch())],
+                temperature=0.3,
             ),
         )
         return response.text or "Yanıt üretilemedi."
@@ -358,7 +362,7 @@ def render_admin_panel() -> None:
 
 
 def render_floating_assistant() -> None:
-    """Sağ alt köşede sabit duran Gemini destek popover widget'ını çizer."""
+    """Sağ alt köşede sabit duran Gemini web + bilgi bankası destek widget'ını çizer."""
     st.markdown(
         """
         <style>
@@ -382,7 +386,7 @@ def render_floating_assistant() -> None:
 
     with st.popover("🎧", use_container_width=False):
         st.markdown("### Eğitim Destek Asistanı")
-        st.caption("Yanıtlar yalnızca bilgi bankası dokümanlarıyla sınırlıdır.")
+        st.caption("Web araması ve varsa bilgi bankası dokümanları ile yanıtlar.")
 
         chat_container = st.container(height=280)
         with chat_container:
