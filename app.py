@@ -67,6 +67,40 @@ def save_json(path: Path, data: Any) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def load_users() -> list[str]:
+    """users.json dosyasını dict veya list olsa da temiz bir list[str] olarak döndürür."""
+    raw_data: Any = load_json(USERS_FILE, [])
+    if isinstance(raw_data, dict):
+        return list(raw_data.keys())
+    if isinstance(raw_data, list):
+        return [str(u) for u in raw_data]
+    return []
+
+
+def add_user(new_user: str) -> bool:
+    """Yeni kullanıcıyı mevcut JSON formatını (dict/list) bozmadan ekler."""
+    raw_data: Any = load_json(USERS_FILE, {})
+    key: str = new_user.strip()
+    if not key:
+        return False
+
+    if isinstance(raw_data, dict):
+        if key.lower() in {k.lower() for k in raw_data}:
+            return False
+        raw_data[key] = {"role": "user"}
+        save_json(USERS_FILE, raw_data)
+        return True
+
+    if isinstance(raw_data, list):
+        if key.lower() in {str(u).lower() for u in raw_data}:
+            return False
+        raw_data.append(key)
+        save_json(USERS_FILE, raw_data)
+        return True
+
+    return False
+
+
 def extract_display_name(raw_user: Any) -> str:
     """Oturum verisi dict veya str olsa da temiz kullanıcı adını döndürür."""
     if isinstance(raw_user, dict):
@@ -132,7 +166,7 @@ def init_session() -> None:
     defaults: dict[str, Any] = {
         "authenticated": False,
         "user_name": "",
-        "selected_brand": next(iter(BRANDS)),  # Varsayılan olarak ilk markayı seçer
+        "selected_brand": next(iter(BRANDS)),
         "selected_video_path": None,
         "chat_history": [],
     }
@@ -226,9 +260,13 @@ def render_login_screen() -> None:
 
         user_input: str = st.text_input("Ad Soyad").strip()
         if st.button("Giriş Yap", type="primary", use_container_width=True):
-            users: list[str] = load_json(USERS_FILE, [])
-            if user_input and user_input in users:
-                login_user(user_input)
+            users: list[str] = load_users()
+            matched: str | None = next(
+                (u for u in users if u.lower() == user_input.lower()),
+                None,
+            )
+            if matched:
+                login_user(matched)
                 st.rerun()
             else:
                 st.error("Kullanıcı bulunamadı. Lütfen yöneticinizle iletişime geçin.")
@@ -236,13 +274,14 @@ def render_login_screen() -> None:
         with st.expander("Yönetici Paneli"):
             admin_pass: str = st.text_input("Yönetici Şifresi", type="password")
             if admin_pass == "admin123":
-                users = load_json(USERS_FILE, [])
                 new_user: str = st.text_input("Yeni Kullanıcı Ekle (Ad Soyad)").strip()
-                if st.button("Ekle") and new_user and new_user not in users:
-                    users.append(new_user)
-                    save_json(USERS_FILE, users)
-                    st.success(f"{new_user} eklendi.")
-                st.write("Kayıtlı Kullanıcılar:", users)
+                if st.button("Ekle"):
+                    if add_user(new_user):
+                        st.success(f"{new_user} eklendi.")
+                        st.rerun()
+                    else:
+                        st.warning("Kullanıcı zaten kayıtlı veya geçersiz isim.")
+                st.write("Kayıtlı Kullanıcılar:", load_users())
 
 
 def render_sidebar() -> None:
