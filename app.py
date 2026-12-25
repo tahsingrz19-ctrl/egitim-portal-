@@ -12,6 +12,7 @@ st.set_page_config(
     page_title="Operasyon Eğitim Portalı",
     page_icon="🎓",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
 
 # --- Sabit Yollar ve Yapılandırma ---
@@ -49,6 +50,7 @@ BRANDS: dict[str, dict[str, str]] = {
     },
 }
 
+
 # --- Yardımcı Fonksiyonlar ---
 def load_json(path: Path, default: Any) -> Any:
     """JSON dosyasını güvenli şekilde okur; yoksa varsayılan değeri döndürür."""
@@ -63,6 +65,13 @@ def load_json(path: Path, default: Any) -> Any:
 def save_json(path: Path, data: Any) -> None:
     """Veriyi UTF-8 formatında JSON dosyasına kaydeder."""
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def extract_display_name(raw_user: Any) -> str:
+    """Oturum verisi dict veya str olsa da temiz kullanıcı adını döndürür."""
+    if isinstance(raw_user, dict):
+        return str(raw_user.get("user_key") or raw_user.get("name") or "Kullanıcı").title()
+    return str(raw_user).title()
 
 
 def format_video_title(file_name: str) -> str:
@@ -123,7 +132,7 @@ def init_session() -> None:
     defaults: dict[str, Any] = {
         "authenticated": False,
         "user_name": "",
-        "selected_brand": None,
+        "selected_brand": next(iter(BRANDS)),  # Varsayılan olarak ilk markayı seçer
         "selected_video_path": None,
         "chat_history": [],
     }
@@ -134,21 +143,21 @@ def init_session() -> None:
     if not st.session_state["authenticated"]:
         token: str | None = st.query_params.get("session")
         if token:
-            sessions: dict[str, str] = load_json(SESSIONS_FILE, {})
+            sessions: dict[str, Any] = load_json(SESSIONS_FILE, {})
             if token in sessions:
                 st.session_state["authenticated"] = True
-                st.session_state["user_name"] = sessions[token]
+                st.session_state["user_name"] = extract_display_name(sessions[token])
 
 
 def login_user(name: str) -> None:
     """Kullanıcıyı doğrular ve kalıcı oturum anahtarı oluşturur."""
     token: str = str(uuid.uuid4())
-    sessions: dict[str, str] = load_json(SESSIONS_FILE, {})
+    sessions: dict[str, Any] = load_json(SESSIONS_FILE, {})
     sessions[token] = name
     save_json(SESSIONS_FILE, sessions)
 
     st.session_state["authenticated"] = True
-    st.session_state["user_name"] = name
+    st.session_state["user_name"] = extract_display_name(name)
     st.query_params["session"] = token
 
 
@@ -156,13 +165,12 @@ def logout_user() -> None:
     """Oturumu kapatır ve query parametresini temizler."""
     token: str | None = st.query_params.get("session")
     if token:
-        sessions: dict[str, str] = load_json(SESSIONS_FILE, {})
+        sessions: dict[str, Any] = load_json(SESSIONS_FILE, {})
         sessions.pop(token, None)
         save_json(SESSIONS_FILE, sessions)
     st.query_params.clear()
     st.session_state["authenticated"] = False
     st.session_state["user_name"] = ""
-    st.session_state["selected_brand"] = None
     st.session_state["selected_video_path"] = None
 
 
@@ -237,58 +245,53 @@ def render_login_screen() -> None:
                 st.write("Kayıtlı Kullanıcılar:", users)
 
 
-def render_home_screen() -> None:
-    """Marka kartlarını 3 sütunlu ızgarada listeler."""
-    header_col, user_col = st.columns([4, 1])
-    with header_col:
-        st.title("🎓 Operasyon Eğitim Portalı")
-        st.caption(f"Hoş geldin, **{st.session_state['user_name']}**")
-    with user_col:
-        if st.button("Çıkış Yap", use_container_width=True):
-            logout_user()
-            st.rerun()
+def render_sidebar() -> None:
+    """Sol yan menüde markaları sadece logo ve isim olarak kategori halinde listeler."""
+    with st.sidebar:
+        st.markdown("### 🎓 Operasyon Eğitimleri")
+        st.caption(f"👤 {extract_display_name(st.session_state['user_name'])}")
+        st.divider()
+        st.markdown("**Marka Kategorileri**")
 
-    st.divider()
-    cols = st.columns(3)
+        for brand_name, info in BRANDS.items():
+            is_active: bool = st.session_state["selected_brand"] == brand_name
+            logo_path: Path = LOGOS_DIR / info["logo"]
 
-    for idx, (brand_name, info) in enumerate(BRANDS.items()):
-        with cols[idx % 3]:
-            with st.container(border=True):
-                logo_path: Path = LOGOS_DIR / info["logo"]
+            logo_col, btn_col = st.columns([1, 3.6], vertical_alignment="center")
+            with logo_col:
                 if logo_path.exists():
-                    st.image(str(logo_path), width=120)
-                st.subheader(brand_name)
-                st.caption(info["desc"])
-
+                    st.image(str(logo_path), width=32)
+                else:
+                    st.markdown("📁")
+            with btn_col:
                 if st.button(
-                    f"{brand_name} Eğitimlerini Aç",
-                    key=f"open_brand_{idx}",
+                    brand_name,
+                    key=f"sidebar_brand_{brand_name}",
+                    type="primary" if is_active else "secondary",
                     use_container_width=True,
                 ):
                     st.session_state["selected_brand"] = brand_name
                     st.session_state["selected_video_path"] = None
                     st.rerun()
 
+        st.divider()
+        if st.button("Çıkış Yap", use_container_width=True):
+            logout_user()
+            st.rerun()
 
-def render_brand_screen(brand_name: str) -> None:
-    """Seçili markanın videolarını kartlar halinde listeler; tıklanınca oynatma sayfasına geçer."""
+
+def render_brand_content(brand_name: str) -> None:
+    """Sağ ana alanda seçili markanın videolarını kartlar halinde gösterir."""
     video_dir: Path = VIDEOS_DIR / brand_name
     mp4_files: list[Path] = sorted(video_dir.glob("*.mp4")) if video_dir.exists() else []
 
-    # 1. DURUM: Bir video seçildiyse -> Ayrı ve sade oynatma ekranı
+    # 1. DURUM: Bir video seçildiyse -> Sadece oynatma sayfasını göster
     if st.session_state["selected_video_path"] is not None:
         selected_path: Path = Path(st.session_state["selected_video_path"])
 
-        nav_col1, nav_col2, _ = st.columns([1.5, 1.5, 5])
-        with nav_col1:
-            if st.button("← Video Listesine Dön", use_container_width=True):
-                st.session_state["selected_video_path"] = None
-                st.rerun()
-        with nav_col2:
-            if st.button("🏠 Ana Sayfa", use_container_width=True):
-                st.session_state["selected_brand"] = None
-                st.session_state["selected_video_path"] = None
-                st.rerun()
+        if st.button("← Video Listesine Dön"):
+            st.session_state["selected_video_path"] = None
+            st.rerun()
 
         st.divider()
         st.subheader(format_video_title(selected_path.name))
@@ -301,21 +304,16 @@ def render_brand_screen(brand_name: str) -> None:
                 st.error("Video dosyası bulunamadı.")
         return
 
-    # 2. DURUM: Video seçilmediyse -> Tüm videoları 3 sütunlu kart ızgarası olarak göster
-    top_btn, top_title = st.columns([1.2, 6])
-    with top_btn:
-        if st.button("← Ana Sayfaya Dön", use_container_width=True):
-            st.session_state["selected_brand"] = None
-            st.session_state["selected_video_path"] = None
-            st.rerun()
-    with top_title:
-        st.title(f"{brand_name} Eğitim Klasörü")
+    # 2. DURUM: Video seçilmediyse -> 3 sütunlu kart ızgarası
+    st.title(f"{brand_name}")
+    st.caption(BRANDS[brand_name]["desc"])
+    st.divider()
 
     if not mp4_files:
         st.info(f"{brand_name} klasöründe henüz eğitim videosu bulunmuyor.")
         return
 
-    st.caption(f"Toplam **{len(mp4_files)}** eğitim videosu bulundu. İzlemek istediğiniz videoyu seçin.")
+    st.caption(f"Toplam **{len(mp4_files)}** eğitim videosu listeleniyor.")
     cols = st.columns(3)
 
     for idx, video_path in enumerate(mp4_files):
@@ -345,11 +343,8 @@ def main() -> None:
         render_login_screen()
         return
 
-    if st.session_state["selected_brand"] is None:
-        render_home_screen()
-    else:
-        render_brand_screen(st.session_state["selected_brand"])
-
+    render_sidebar()
+    render_brand_content(st.session_state["selected_brand"])
     render_floating_assistant()
 
 
