@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import secrets
 import streamlit as st
-from streamlit_cookies_controller import CookieController
 
 BASE_DIR: Path = Path(__file__).resolve().parent
 VIDEO_DIR: Path = BASE_DIR / "videolar"
@@ -13,9 +12,6 @@ USERS_DB_PATH: Path = BASE_DIR / "users.json"
 SESSIONS_DB_PATH: Path = BASE_DIR / "sessions.json"
 
 ADMIN_PASSWORD: str = "admin123"
-COOKIE_NAME: str = "egitim_session_token"
-COOKIE_MAX_AGE: int = 604800  # 7 gün (saniye)
-
 TR_LOWER_MAP = str.maketrans(
     {"İ": "i", "I": "ı", "Ğ": "ğ", "Ü": "ü", "Ş": "ş", "Ö": "ö", "Ç": "ç"}
 )
@@ -93,9 +89,6 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="collapsed",
 )
-
-# Tarayıcı çerez yöneticisi (set_page_config sonrasında tanımlanmalıdır)
-cookie_controller = CookieController()
 
 
 def inject_global_styles() -> None:
@@ -267,26 +260,27 @@ def save_sessions(sessions: dict[str, dict[str, str | None]]) -> None:
 
 
 def create_persistent_session(mode: str, user_key: str | None = None) -> None:
-    """Rastgele token üretip hem sessions.json dosyasına hem tarayıcı çerezine kaydeder."""
+    """Rastgele token üretip sessions.json dosyasına ve URL query parametresine yazar."""
     token: str = secrets.token_urlsafe(16)
     sessions = load_sessions()
     sessions[token] = {"mode": mode, "user_key": user_key}
     save_sessions(sessions)
-    cookie_controller.set(COOKIE_NAME, token, max_age=COOKIE_MAX_AGE)
+    st.query_params["session"] = token
 
 
-def restore_session_from_cookie() -> None:
-    """Sayfa yenilendiğinde (F5) tarayıcı çerezindeki token'ı kontrol edip oturumu geri yükler."""
+def restore_session_from_url() -> None:
+    """Sayfa yenilendiğinde (F5) URL'deki ?session=... parametresinden oturumu geri yükler."""
     if st.session_state.get("mode"):
         return
 
-    token: str | None = cookie_controller.get(COOKIE_NAME)
+    token: str | None = st.query_params.get("session")
     if not token:
         return
 
     sessions = load_sessions()
     session_data = sessions.get(token)
     if not session_data:
+        st.query_params.clear()
         return
 
     mode: str | None = session_data.get("mode")
@@ -301,14 +295,14 @@ def restore_session_from_cookie() -> None:
 
 
 def clear_persistent_session() -> None:
-    """Çıkış yapıldığında token'ı dosyadan, çerezden ve bellekten siler."""
-    token: str | None = cookie_controller.get(COOKIE_NAME)
+    """Çıkış yapıldığında oturum anahtarını dosyadan, URL'den ve bellekten siler."""
+    token: str | None = st.query_params.get("session")
     if token:
         sessions = load_sessions()
         if token in sessions:
             sessions.pop(token, None)
             save_sessions(sessions)
-    cookie_controller.remove(COOKIE_NAME)
+    st.query_params.clear()
     st.session_state.clear()
 
 
@@ -615,7 +609,7 @@ def render_brand_folder(brand: BrandConfig) -> None:
 def main() -> None:
     ensure_directories()
     inject_global_styles()
-    restore_session_from_cookie()
+    restore_session_from_url()
 
     mode: str | None = st.session_state.get("mode")
 
