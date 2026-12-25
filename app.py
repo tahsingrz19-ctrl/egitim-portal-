@@ -9,7 +9,7 @@ from typing import Any
 
 import streamlit as st
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 
 # --- Sayfa Yapılandırması ---
 st.set_page_config(
@@ -28,6 +28,13 @@ VIDEOS_DIR: Path = BASE_DIR / "videolar"
 KB_DIR: Path = BASE_DIR / "bilgi_bankasi"
 
 OTP_EXPIRE_SECONDS: int = 300  # Doğrulama kodu 5 dakika geçerli
+
+# Kota (429) veya bulunamama (404) hatasında sırayla denenecek modeller
+FALLBACK_MODELS: list[str] = [
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+]
 
 BRANDS: dict[str, dict[str, str]] = {
     "Ford": {
@@ -202,14 +209,18 @@ def load_knowledge_base() -> str:
 
 
 def ask_gemini_assistant(user_question: str, kb_content: str = "") -> str:
-    """Genel sorular için Google Search ile web'den güncel bilgi alır; varsa bilgi bankasını da kullanır."""
+    """Çoklu model fallback, önbellek ve arama izolasyonu ile 429 kota hatalarını aşar."""
     api_key: str | None = st.secrets.get("GEMINI_API_KEY")
     if not api_key:
         return "GEMINI_API_KEY gizli anahtarı tanımlı değil."
 
+    # Aynı soru tekrar sorulduğunda API kotası harcamadan önbellekten döndür
+    cache_key: str = f"qa_cache_{user_question.strip().lower()}"
+    if cache_key in st.session_state:
+        return st.session_state[cache_key]
+
     base_instruction: str = (
-        "Sen yardımcı, net ve Türkçe yanıt veren bir operasyon eğitim ve araştırma asistanısın. "
-        "Güncel veya genel konularda Google Arama aracını kullanarak doğrulanmış bilgi ver."
+        "Sen yardımcı, net ve Türkçe yanıt veren bir operasyon eğitim asistanısın."
     )
     if kb_content.strip():
         system_instruction: str = (
@@ -220,10 +231,34 @@ def ask_gemini_assistant(user_question: str, kb_content: str = "") -> str:
     else:
         system_instruction = base_instruction
 
+    client = genai.Client(api_key=api_key)
+
+    # 1. Aşama: Önce aramasız (düşük kota tüketen) modellerle sırayla dene
+    for model_name in FALLBACK_MODELS:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=user_question,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    temperature=0.3,
+                ),
+            )
+            if response.text:
+                st.session_state[cache_key] = response.text
+                return response.text
+        except errors.APIError as exc:
+            if exc.code in {404, 429}:
+                time.sleep(0.5)
+                continue
+            return f"API Hatası ({model_name}): {exc}"
+        except Exception:
+            continue
+
+    # 2. Aşama: Google Search (canlı web araması) ile tek seferlik son deneme
     try:
-        client = genai.Client(api_key=api_key)
         response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
+            model=FALLBACK_MODELS[0],
             contents=user_question,
             config=types.GenerateContentConfig(
                 system_instruction=system_instruction,
@@ -231,9 +266,17 @@ def ask_gemini_assistant(user_question: str, kb_content: str = "") -> str:
                 temperature=0.3,
             ),
         )
-        return response.text or "Yanıt üretilemedi."
-    except Exception as exc:
-        return f"Asistan yanıt verirken hata oluştu: {exc}"
+        if response.text:
+            st.session_state[cache_key] = response.text
+            return response.text
+    except Exception:
+        pass
+
+    return (
+        "Tüm modellerde ücretsiz API kotası (429) dolu görünüyor. "
+        "Lütfen 1 dakika bekleyip tekrar deneyin veya Google AI Studio'dan "
+        "yeni bir API anahtarı / faturalandırma planı kontrol edin."
+    )
 
 
 # --- Oturum Yönetimi ---
@@ -362,7 +405,7 @@ def render_admin_panel() -> None:
 
 
 def render_floating_assistant() -> None:
-    """Sağ alt köşede sabit duran Gemini web + bilgi bankası destek widget'ını çizer."""
+    """Sağ alt köşede sabit duran Gemini destek widget'ını çizer."""
     st.markdown(
         """
         <style>
@@ -386,7 +429,7 @@ def render_floating_assistant() -> None:
 
     with st.popover("🎧", use_container_width=False):
         st.markdown("### Eğitim Destek Asistanı")
-        st.caption("Web araması ve varsa bilgi bankası dokümanları ile yanıtlar.")
+        st.caption("Akıllı model geçişli asistan (Bilgi bankası + genel bilgi).")
 
         chat_container = st.container(height=280)
         with chat_container:
